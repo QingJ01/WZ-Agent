@@ -25,17 +25,14 @@ import time
 from wzry_ai.utils.keyboard_controller import press, release
 
 # 从utils导入寻找最近目标的工具函数
-from wzry_ai.utils.utils import find_closest_target
 
 # 从config模块导入统一配置参数
 from wzry_ai.config import (
     GRID_SIZE,  # 网格大小，用于寻路网格划分
     CELL_SIZE,  # 每个网格单元的大小（像素）
     G_CENTER_CACHE_DURATION,  # 自身位置缓存的有效时长（秒）
-    G_CENTER_MISS_THRESHOLD,  # 自身位置丢失的阈值次数
     MOVE_INTERVAL,  # 两次移动指令之间的最小间隔（秒）
     MOVE_DEADZONE,  # 移动死区，小于此值不移动（像素）
-    DIAGONAL_THRESHOLD,  # 斜向移动的阈值
     MINIMAP_SCALE_FACTOR,  # 小地图坐标到移动向量的缩放因子
     CLASS_NAMES_FILE,  # 类别名称映射文件路径
     KEY_MOVE_UP,  # 向上移动按键
@@ -54,14 +51,11 @@ try:
 
     map_grid_path = resolve_data_path("map_grid.txt")
     obstacle_map = np.loadtxt(map_grid_path, dtype=int)
-    if obstacle_map.shape != (GRID_SIZE, GRID_SIZE):
+    if obstacle_map.shape != (GRID_SIZE, GRID_SIZE) or set(np.unique(obstacle_map)) != {0, 1}:
         raise ValueError(f"invalid map grid shape: {obstacle_map.shape}")
-except FileNotFoundError:
-    # 如果文件不存在，创建一个全零的空地图（无障碍物）
-    obstacle_map = np.zeros((GRID_SIZE, GRID_SIZE), dtype=int)
-except (ValueError, OSError) as e:
-    # 其他异常时也创建空地图，确保程序不崩溃
-    obstacle_map = np.zeros((GRID_SIZE, GRID_SIZE), dtype=int)
+except (ValueError, OSError):
+    # 旧入口不允许使用无障碍的虚构网格。
+    obstacle_map = np.ones((GRID_SIZE, GRID_SIZE), dtype=int)
 
 # 全局变量：存储当前自身在小地图上的位置坐标
 g_center = None
@@ -126,7 +120,7 @@ try:
 except FileNotFoundError:
     # 文件不存在时使用空字典
     class_names = {}
-except (ValueError, OSError, UnicodeDecodeError) as e:
+except (ValueError, OSError, UnicodeDecodeError):
     # 其他异常时也使用空字典
     class_names = {}
 

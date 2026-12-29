@@ -1,0 +1,4 @@
+-r requirements-training.txt
+# Local files only. This is the detector API used by the reviewed checkpoints.
+torchvision>=0.21
+ultralytics>=8.4.26,<9

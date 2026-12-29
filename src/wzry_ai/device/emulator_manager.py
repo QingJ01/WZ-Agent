@@ -24,9 +24,6 @@ import re
 # 导入子进程模块，用于执行ADB命令
 import subprocess
 
-# 导入系统模块
-import sys
-
 # 导入时间模块，用于延时和格式化时间
 import time
 
@@ -37,7 +34,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 
 # 从类型提示模块导入类型定义
-from typing import Any, Dict, Optional, Tuple, cast
+from typing import Any, Optional, Tuple, cast
 
 # 尝试导入Windows GUI库（仅在Windows平台可用）
 try:
@@ -439,7 +436,7 @@ class ADBPathFinder:
                                     return full_path
                 except PermissionError:
                     continue
-                except OSError as e:
+                except OSError:
                     continue
 
         return None
@@ -813,7 +810,7 @@ class EmulatorPortFinder:
                             for model in models:
                                 if model not in self.EMULATOR_MODELS[emu_type]:
                                     self.EMULATOR_MODELS[emu_type].append(model)
-                    logger.debug(f"已加载设备型号配置")
+                    logger.debug("已加载设备型号配置")
         except (OSError, json.JSONDecodeError, KeyError) as e:
             logger.error(f"加载设备型号配置失败: {e}", exc_info=True)
 
@@ -1068,7 +1065,7 @@ class EmulatorWindowFinder:
                         if w > 800 and h > 600 and title:
                             results.append((hwnd, title, rect, "mumu"))
                             logger.debug(f"进程匹配窗口: '{title}' ({w}x{h}) PID={pid}")
-            except Exception as e:
+            except Exception:
                 pass
 
         win32gui_module.EnumWindows(callback, None)
@@ -1162,7 +1159,7 @@ class EmulatorWindowFinder:
                             logger.debug(
                                 f"类名匹配窗口: '{title}' 类名='{cls_name}' ({w}x{h})"
                             )
-            except Exception as e:
+            except Exception:
                 pass
 
         win32gui_module.EnumWindows(callback, None)
@@ -1227,7 +1224,7 @@ class EmulatorWindowFinder:
         return results
 
     def find_window(
-        self, check_resolution: bool = True, emulator_type: Optional[str] = None
+        self, check_resolution: bool = True, emulator_type: Optional[str] = None, *, unique: bool = False
     ) -> Tuple[int, str, Tuple[int, int, int, int], str]:
         """
         查找模拟器窗口（三重 fallback 机制）
@@ -1251,7 +1248,7 @@ class EmulatorWindowFinder:
         Raises:
             RuntimeError: 未找到窗口或分辨率不符合要求
         """
-        logger.info(f"正在查找MuMu模拟器窗口...")
+        logger.info("正在查找MuMu模拟器窗口...")
 
         candidates = []
         match_method = None
@@ -1292,7 +1289,7 @@ class EmulatorWindowFinder:
 
         # 处理找到的窗口（分辨率检查等）
         result = self._process_candidates(
-            candidates, check_resolution, match_method or "未知"
+            candidates, check_resolution, match_method or "未知", unique=unique
         )
         if result:
             return result
@@ -1300,7 +1297,7 @@ class EmulatorWindowFinder:
         raise RuntimeError("处理窗口候选时出错")
 
     def _process_candidates(
-        self, candidates: list, check_resolution: bool, match_method: str
+        self, candidates: list, check_resolution: bool, match_method: str, *, unique: bool = False
     ) -> Optional[Tuple[int, str, Tuple[int, int, int, int], str]]:
         """
         处理候选窗口列表，进行分辨率检查并选择最佳窗口
@@ -1325,6 +1322,8 @@ class EmulatorWindowFinder:
                 seen_hwnds.add(hwnd)
                 unique_candidates.append(candidate)
         candidates = unique_candidates
+        if unique and len(candidates)!=1:
+            raise RuntimeError("无法唯一绑定 MuMu 窗口，请只保留目标窗口或改用 Android 帧源")
 
         logger.info(f"找到 {len(candidates)} 个候选窗口（匹配方式: {match_method}）")
         for hwnd, title, rect, emu_type in candidates:
@@ -1380,7 +1379,7 @@ class EmulatorWindowFinder:
 
         if valid_windows:
             logger.info(f"选择窗口: '{title}' ({w}x{h}) [匹配方式: {match_method}]")
-            logger.info(f"分辨率检查通过")
+            logger.info("分辨率检查通过")
             return hwnd, title, rect, emu_type
         else:
             # 单个窗口且分辨率不符合，报错退出
@@ -1463,7 +1462,7 @@ class EmulatorWindowFinder:
         logger.info(f"找到窗口: '{title}' ({w}x{h})")
 
         if valid_windows:
-            logger.info(f"分辨率检查通过")
+            logger.info("分辨率检查通过")
             return hwnd, title, rect
         else:
             # 单个窗口且分辨率不符合，报错退出
@@ -1511,7 +1510,7 @@ class EmulatorWindowFinder:
                     title = win32gui_module.GetWindowText(hwnd)
                     if title:
                         windows.append((hwnd, title))
-            except Exception as e:  # win32gui 可能抛出 pywintypes.error
+            except Exception:  # win32gui 可能抛出 pywintypes.error
                 # 忽略枚举过程中的错误
                 pass
 
@@ -1577,7 +1576,7 @@ class EmulatorWindowFinder:
                 f"4. 重启模拟器"
             )
 
-        logger.info(f"分辨率检查通过")
+        logger.info("分辨率检查通过")
 
 
 # 定义MuMu配置管理器类
@@ -1681,7 +1680,7 @@ class MuMuConfigManager:
             config_file = cls._get_config_file()
             with open(config_file, "w", encoding="utf-8") as f:
                 json.dump(asdict(config), f, indent=2, ensure_ascii=False)
-            logger.debug(f"配置已保存")
+            logger.debug("配置已保存")
         except (OSError, TypeError, ValueError) as e:
             logger.error(f"保存配置失败: {e}", exc_info=True)
 
@@ -1692,7 +1691,7 @@ class MuMuConfigManager:
             config_file = cls._get_config_file()
             if os.path.exists(config_file):
                 os.remove(config_file)
-                logger.debug(f"缓存已清除")
+                logger.debug("缓存已清除")
         except OSError as e:
             logger.error(f"清除缓存失败: {e}", exc_info=True)
 
@@ -1750,7 +1749,6 @@ class MuMuConfigManager:
 
 
 # 兼容旧代码：立即获取ADB路径（必须在MuMuConfigManager定义之后）
-ADB_PATH = get_adb_path()
 
 
 # 定义模拟器管理器类（主类）
@@ -1794,7 +1792,8 @@ class EmulatorManager:
         self.emulator_type: Optional[str] = None
 
     def initialize(
-        self, force_redetect: bool = False, emulator_type: Optional[str] = None
+        self, force_redetect: bool = False, emulator_type: Optional[str] = None,
+        *, serial: Optional[str]=None
     ) -> "MuMuConfig":
         """
         初始化模拟器（查找窗口和端口）
@@ -1818,14 +1817,28 @@ class EmulatorManager:
             raise RuntimeError("win32gui 未安装，无法查找窗口")
 
         hwnd, title, rect, detected_type = self.window_finder.find_window(
-            check_resolution=True, emulator_type=emulator_type
+            check_resolution=True, emulator_type=emulator_type, unique=bool(serial)
         )
         self.emulator_type = detected_type
 
-        # 2. 查找端口
-        port, port_type = self.port_finder.find_port(
-            prefer_cached=not force_redetect, emulator_type=emulator_type
-        )
+        # A live session is bound to an already connected local instance. Never
+        # scan other ports or silently replace a selected serial with the cache.
+        if serial:
+            match=re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})", serial)
+            if not match or not 1<=int(match[1])<=65535:
+                raise RuntimeError("MuMu 需要明确的本机 ADB 端口，请检查设备模式")
+            port,port_type=int(match[1]),"mumu"
+            try:
+                result=subprocess.run([self.adb_path,"-s",serial,"get-state"],
+                                      capture_output=True,timeout=4)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("MuMu 设备状态检查超时") from exc
+            if result.returncode or result.stdout.strip()!=b"device":
+                raise RuntimeError("指定 MuMu 设备尚未连接")
+        else:
+            port, port_type = self.port_finder.find_port(
+                prefer_cached=not force_redetect, emulator_type=emulator_type
+            )
         if port is None:
             raise RuntimeError("未找到模拟器 ADB 端口")
 
@@ -1841,7 +1854,8 @@ class EmulatorManager:
         client_height = rect[3] - rect[1] - EmulatorWindowFinder.TITLE_HEIGHT
 
         # 4. 创建配置
-        serial = f"127.0.0.1:{port}"
+        explicit=bool(serial)
+        serial = serial or f"127.0.0.1:{port}"
         self.config = MuMuConfig(
             port=port,
             serial=serial,
@@ -1852,7 +1866,8 @@ class EmulatorManager:
         )
 
         # 5. 保存完整配置
-        MuMuConfigManager.save_full_config(self.config)
+        if not explicit:
+            MuMuConfigManager.save_full_config(self.config)
 
         # 6. 打印信息
         type_name_map = {
@@ -1898,7 +1913,7 @@ MuMuWindowFinder = EmulatorWindowFinder
 
 # ========== 便捷函数 ==========
 def init_emulator(
-    adb_path: Optional[str] = None, emulator_type: Optional[str] = None
+    adb_path: Optional[str] = None, emulator_type: Optional[str] = None, *, serial: Optional[str]=None
 ) -> "MuMuConfig":
     """
     快速初始化模拟器（便捷函数）
@@ -1924,7 +1939,7 @@ def init_emulator(
     # 创建模拟器管理器实例
     manager = EmulatorManager(adb_path)
     # 初始化并返回配置
-    return manager.initialize(emulator_type=emulator_type)
+    return manager.initialize(emulator_type=emulator_type,serial=serial)
 
 
 # 保持向后兼容的别名

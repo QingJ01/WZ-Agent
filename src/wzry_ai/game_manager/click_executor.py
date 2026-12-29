@@ -17,13 +17,10 @@
 
 import subprocess  # 导入子进程模块，用于执行ADB命令（降级备用）
 import time  # 导入时间模块，用于控制点击间隔
+from wzry_ai.control.permissions import permitted
 from typing import Optional, Tuple  # 导入类型提示工具
 
-# 导入ADB工具类（原adb_executor已合并到ADBTool中）
-try:
-    from wzry_ai.device.ADBTool import ADBTool  # 导入ADB操作封装类
-except ImportError:
-    ADBTool = None  # 导入失败则设为None（极端情况下的容错）
+# 仅在实际需要设备后端时导入。界面识别和录像不探测设备。
 
 # 导入日志模块（与项目其他模块保持一致的日志风格）
 from wzry_ai.utils.logging_utils import get_logger
@@ -45,7 +42,7 @@ class ClickExecutor:
     自动处理图像坐标到设备坐标的转换，内置冷却机制防止操作过快
     """
 
-    def __init__(self, adb_device: str = "127.0.0.1:7555", use_adb: bool = True):
+    def __init__(self, adb_device: str = "", use_adb: bool = True):
         """
         初始化点击执行器
 
@@ -63,27 +60,28 @@ class ClickExecutor:
         # 避免每次点击都通过ADB查询设备分辨率，首次查询后缓存结果
         self._cached_resolution = None
 
-        # ===== 创建ADBTool实例 =====
-        # ADBTool是底层ADB操作封装，提供tap/swipe/screenshot/keyevent等方法
-        # 替代原来不存在的adb_executor模块
-        self._adb_tool = None  # 先初始化为None
-        if ADBTool is not None:
-            try:
-                self._adb_tool = ADBTool(device_serial=adb_device)  # 创建ADB工具实例
-                # 禁用ADBTool层的点击冷却，由ClickExecutor统一管理冷却
-                # 避免双重冷却（ClickExecutor 0.1s + ADBTool 0.1s = 0.2s）
-                self._adb_tool.click_cooldown = 0
-                logger.info(f"ADBTool初始化成功，设备: {adb_device}")
-            except (AttributeError, OSError, RuntimeError) as e:
-                # ADBTool初始化失败（如设备未连接），记录错误但不中断
-                logger.error(f"ADBTool初始化失败: {e}，将使用subprocess降级方案")
-                self._adb_tool = None
-        else:
-            logger.warning("ADBTool模块未找到，将使用subprocess降级方案")
 
-    # ========================================================================
-    # 核心点击方法
-    # ========================================================================
+
+    def _read(self,*args):
+        if not self.use_adb or not self.adb_device:
+            return None
+        from wzry_ai.config import ADB_PATH
+        try:
+            result=subprocess.run([ADB_PATH,"-s",self.adb_device,*args],capture_output=True,timeout=3)
+            return result.stdout if result.returncode==0 else None
+        except (OSError,subprocess.SubprocessError):
+            return None
+
+    def _input(self, *args) -> bool:
+        if not self.use_adb or not permitted("ui", self.adb_device):
+            return False
+        from wzry_ai.config import ADB_PATH
+
+        command = [ADB_PATH, "-s", self.adb_device, "shell", "input", *map(str, args)]
+        try:
+            return subprocess.run(command, capture_output=True, timeout=3).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     def click(self, x: int, y: int, delay: float = 0.1,
               frame_width: int = 1920, frame_height: int = 1080) -> bool:
@@ -106,6 +104,8 @@ class ClickExecutor:
         3. 通过ADB执行点击
         4. 点击后等待指定延迟
         """
+        if not permitted("ui", self.adb_device):
+            return False
         # 冷却检查：如果距上次点击时间太短，等待剩余冷却时间
         elapsed = time.time() - self._last_click_time  # 计算距离上次点击的时间间隔
         if elapsed < self._click_cooldown:  # 如果间隔小于冷却时间
@@ -116,7 +116,8 @@ class ClickExecutor:
             device_x, device_y = self._convert_coordinates(x, y, frame_width, frame_height)
 
             # 通过ADB执行实际点击
-            self._click_adb(device_x, device_y)
+            if not self._click_adb(device_x, device_y):
+                return False
 
             # 更新统计信息
             self._click_count += 1  # 点击次数加1
@@ -226,18 +227,7 @@ class ClickExecutor:
         功能描述：
         从起始点滑动到终点，通过ADBTool执行
         """
-        try:
-            if self._adb_tool:  # 如果ADBTool可用
-                return self._adb_tool.swipe(x1, y1, x2, y2, duration)  # 调用ADBTool滑动
-            else:
-                # 降级方案：直接用subprocess执行adb swipe命令
-                cmd = f'adb -s {self.adb_device} shell input swipe {x1} {y1} {x2} {y2} {duration}'
-                logger.debug(f"降级执行ADB滑动命令: {cmd}")
-                result = subprocess.run(cmd, shell=True, capture_output=True)
-                return result.returncode == 0
-        except (AttributeError, OSError, RuntimeError) as e:
-            logger.error(f"滑动失败 ({x1},{y1})->({x2},{y2}): {e}")
-            return False
+        return self._input("swipe", int(x1), int(y1), int(x2), int(y2), int(duration))
 
     def long_press(self, x: int, y: int, duration: int = 1000,
                    frame_width: int = 1920, frame_height: int = 1080) -> bool:
@@ -258,8 +248,9 @@ class ClickExecutor:
         通过"起点终点相同的滑动"来模拟长按操作
         先将图像坐标转换为设备坐标，再执行swipe(x,y,x,y,duration)
         """
+        if not permitted("ui",self.adb_device):
+            return False
         try:
-            # 坐标转换：将图像坐标映射到设备屏幕坐标
             device_x, device_y = self._convert_coordinates(x, y, frame_width, frame_height)
             # 长按 = 起点终点相同的滑动，duration控制按住时长
             return self.swipe(device_x, device_y, device_x, device_y, duration)
@@ -272,25 +263,8 @@ class ClickExecutor:
     # ========================================================================
 
     def screenshot(self) -> Optional[bytes]:
-        """
-        截取设备屏幕截图
-
-        返回值：
-        - Optional[bytes]: 截图数据的字节流，失败返回None
-
-        功能描述：
-        通过ADBTool获取设备屏幕截图数据
-        ADBTool内部会优先使用scrcpy截图，失败后降级到adb screencap
-        """
-        if self._adb_tool:  # 如果ADBTool可用
-            try:
-                return self._adb_tool.screenshot()  # 调用ADBTool截图方法
-            except (AttributeError, OSError, RuntimeError) as e:
-                logger.error(f"截图失败: {e}")
-                return None
-        else:
-            logger.warning("无法截图，ADBTool未初始化")
-            return None
+        """Explicit, read-only legacy call. The active session consumes the shared hub."""
+        return self._read("exec-out","screencap","-p")
 
     def keyevent(self, keycode: int) -> bool:
         """
@@ -309,22 +283,7 @@ class ClickExecutor:
         功能描述：
         通过ADBTool向设备发送Android按键事件
         """
-        try:
-            if self._adb_tool:  # 如果ADBTool可用
-                return self._adb_tool.keyevent(keycode)  # 调用ADBTool按键方法
-            else:
-                # 降级方案：直接用subprocess执行
-                cmd = f'adb -s {self.adb_device} shell input keyevent {keycode}'
-                logger.debug(f"降级执行ADB按键命令: keycode={keycode}")
-                result = subprocess.run(cmd, shell=True, capture_output=True)
-                return result.returncode == 0
-        except (AttributeError, OSError, RuntimeError) as e:
-            logger.error(f"按键事件失败 (keycode={keycode}): {e}")
-            return False
-
-    # ========================================================================
-    # 坐标转换（内部方法）
-    # ========================================================================
+        return self._input("keyevent", int(keycode))
 
     def _convert_coordinates(self, x: int, y: int,
                              frame_width: int, frame_height: int) -> Tuple[int, int]:
@@ -387,38 +346,14 @@ class ClickExecutor:
 
         return device_x, device_y  # 返回转换后的坐标
 
-    def _get_device_resolution(self) -> Tuple[int, int]:
-        """
-        获取设备屏幕分辨率（带缓存）
-
-        返回值：
-        - Tuple[int, int]: 设备宽度和高度
-            成功时返回实际分辨率，失败时返回默认值(1920, 1080)
-
-        功能描述：
-        首次调用时通过ADBTool查询设备分辨率并缓存结果
-        后续调用直接返回缓存值，避免重复的ADB查询开销
-        查询失败时使用MuMu模拟器的默认分辨率1920x1080
-        """
-        # 优先返回缓存结果
-        if self._cached_resolution is not None:
-            return self._cached_resolution
-
-        # 通过ADBTool查询设备分辨率
-        if self._adb_tool:
-            try:
-                resolution = self._adb_tool.get_resolution()
-                if resolution:  # 查询成功
-                    self._cached_resolution = resolution  # 缓存结果
-                    logger.debug(f"设备分辨率: {resolution[0]}x{resolution[1]}")
-                    return resolution
-            except (AttributeError, OSError, RuntimeError) as e:
-                logger.warning(f"获取设备分辨率失败: {e}，使用默认值1920x1080")
-
-        # 查询失败，使用MuMu模拟器默认分辨率
-        default_resolution = (1920, 1080)
-        self._cached_resolution = default_resolution  # 缓存默认值，下次不再查询
-        return default_resolution
+    def _get_device_resolution(self) -> Tuple[int,int]:
+        import re
+        if self._cached_resolution is None:
+            result=self._read("shell","wm","size")
+            sizes=re.findall(rb"(\d+)x(\d+)",result or b"")
+            if sizes:
+                self._cached_resolution=tuple(map(int,sizes[-1]))
+        return self._cached_resolution or (1920,1080)
 
     def _click_adb(self, x: int, y: int):
         """
@@ -432,20 +367,7 @@ class ClickExecutor:
         优先使用ADBTool的tap方法执行点击
         ADBTool不可用时降级到直接执行adb shell命令（应急方案）
         """
-        if self._adb_tool:  # ADBTool可用（正常路径）
-            # delay=0：点击后不额外等待，由上层click()方法统一管理延迟
-            self._adb_tool.tap(x, y, delay=0)
-        else:  # ADBTool不可用（降级路径）
-            # 直接通过subprocess执行adb shell命令
-            cmd = f'adb -s {self.adb_device} shell input tap {x} {y}'
-            logger.debug(f"降级执行ADB点击命令: {cmd}")
-            result = subprocess.run(cmd, shell=True, capture_output=True)
-            if result.returncode != 0:
-                logger.error(f"ADB点击命令失败: {cmd}")
-
-    # ========================================================================
-    # 统计和重置
-    # ========================================================================
+        return self._input("tap", int(x), int(y))
 
     def get_stats(self) -> dict:
         """
@@ -465,7 +387,7 @@ class ClickExecutor:
             'click_count': self._click_count,  # 累计点击次数
             'adb_device': self.adb_device,  # ADB设备地址
             'use_adb': self.use_adb,  # 是否使用ADB
-            'adb_tool_available': self._adb_tool is not None,  # ADBTool是否可用
+            'adb_tool_available': bool(self.adb_device and self.use_adb),  # ADBTool是否可用
         }
 
     def reset(self):

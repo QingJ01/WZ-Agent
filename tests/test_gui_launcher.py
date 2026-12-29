@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import json
-from pathlib import Path
 
 import wzry_ai.app.gui_launcher as gui_launcher
 from wzry_ai.app.gui_launcher import (
@@ -33,10 +33,7 @@ def test_gui_text_is_chinese():
     assert gui_launcher.UI_TEXT["buttons"]["start_runtime"] == "启动运行"
     assert gui_launcher.UI_TEXT["buttons"]["start_training"] == "开始训练策略模型"
     assert gui_launcher.UI_TEXT["labels"]["human_policy"] == "模仿学习策略权重"
-    assert (
-        gui_launcher.UI_TEXT["labels"]["human_policy_confidence"]
-        == "策略接管置信度阈值"
-    )
+    assert gui_launcher.UI_TEXT["labels"]["human_policy_confidence"] == "策略接管置信度阈值"
 
 
 def test_gui_mode_and_record_source_labels_are_technical_chinese():
@@ -51,7 +48,7 @@ def test_gui_mode_and_record_source_labels_are_technical_chinese():
 def test_gui_defaults_target_self_training_when_no_data_exists(tmp_path):
     defaults = build_gui_default_settings(tmp_path, env={})
 
-    assert defaults.decision_recording_enabled is True
+    assert defaults.decision_recording_enabled is False
     assert defaults.training_source == "self_decision"
     assert defaults.training_dataset == "logs/decision_records"
     assert defaults.training_output == "models/self_policy.pt"
@@ -181,7 +178,9 @@ def test_build_runtime_environment_sets_device_variables(tmp_path):
     assert env["WZRY_DEBUG_WINDOWS"] == "0"
     assert env["WZRY_GUI_MINIMAP_PREVIEW"] == "1"
     assert env["WZRY_GUI_MINIMAP_PATH"] == str(tmp_path / "preview" / "minimap.png")
-    assert env["WZRY_AI_CONTROL_ENABLED"] == "1"
+    assert env["WZRY_AI_CONTROL_ENABLED"] == "0"
+    assert env["WZRY_RUN_MODE"] == "demo"
+    assert not env["WZRY_CONTROL_SCOPES"]
     assert env["WZRY_DECISION_RECORDING"] == "1"
     assert env["WZRY_DECISION_RECORD_DIR"] == str(tmp_path / "decision_records")
     assert env["WZRY_MODEL1_WEIGHTS"] == str(tmp_path / "models" / "m1.pt")
@@ -208,7 +207,7 @@ def test_build_runtime_environment_disables_human_demo_by_default(tmp_path):
     assert env["WZRY_HUMAN_DEMO_ENABLED"] == "0"
     assert env["WZRY_HUMAN_DEMO_SOURCE"] == "windows_keyboard"
     assert env["WZRY_DEBUG_WINDOWS"] == "0"
-    assert env["WZRY_GUI_MINIMAP_PREVIEW"] == "1"
+    assert env["WZRY_GUI_MINIMAP_PREVIEW"] == "0"
     assert env["WZRY_GUI_MINIMAP_PATH"] == str(tmp_path / "logs" / "gui_preview" / "minimap.png")
     assert env["WZRY_AI_CONTROL_ENABLED"] == "0"
     assert env["WZRY_DECISION_RECORDING"] == "0"
@@ -232,7 +231,7 @@ def test_build_runtime_environment_allows_auto_frame_source(tmp_path):
 
     assert env["WZRY_FRAME_SOURCE"] == "auto"
     assert env["WZRY_SCRCPY_FIRST_FRAME_TIMEOUT"] == "7.5"
-    assert env["WZRY_INPUT_MODE"] == "adb"
+    assert env["WZRY_INPUT_MODE"] == "auto"
 
 
 def test_build_runtime_environment_uses_scrcpy_input_for_forced_android_scrcpy(tmp_path):
@@ -441,13 +440,14 @@ def test_resolve_runtime_mode_keeps_auto_for_blank_serial():
     assert resolve_runtime_mode("auto", "") == "auto"
 
 
-def test_choose_default_device_replaces_local_default_with_detected_phone():
+def test_choose_default_device_never_substitutes_another_device():
     phone = parse_adb_devices(
         "List of devices attached\n"
         "DEVICE1234567890        device product:PD2238 model:V2238A device:PD2238 transport_id:10\n"
     )[0]
 
-    assert choose_default_device([phone], "127.0.0.1:7555") == phone
+    assert choose_default_device([phone], "127.0.0.1:7555") is None
+    assert choose_default_device([phone], "") == phone
 
 
 def test_choose_default_device_preserves_connected_serial():
@@ -470,7 +470,7 @@ def test_build_runtime_environment_preserves_existing_pythonpath(tmp_path):
 
     env = build_runtime_environment(config, base_env={"PYTHONPATH": "existing"})
 
-    assert env["PYTHONPATH"] == str(tmp_path / "src") + ";" + "existing"
+    assert env["PYTHONPATH"] == str(tmp_path / "src") + os.pathsep + "existing"
 
 
 def test_build_runtime_command_uses_master_auto(tmp_path):
@@ -569,7 +569,7 @@ def test_build_training_environment_preserves_pythonpath(tmp_path):
 
     env = build_training_environment(config, base_env={"PYTHONPATH": "existing"})
 
-    assert env["PYTHONPATH"] == str(tmp_path / "src") + ";" + "existing"
+    assert env["PYTHONPATH"] == str(tmp_path / "src") + os.pathsep + "existing"
     assert env["PYTHONIOENCODING"] == "utf-8:replace"
     assert env["PYTHONUTF8"] == "1"
 

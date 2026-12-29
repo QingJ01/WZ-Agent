@@ -28,6 +28,4 @@ if __name__ == "__main__":
         _print_help()
         raise SystemExit(0)
 
-    from wzry_ai.config import ADB_DEVICE_SERIAL
-
-    main(adb_device=ADB_DEVICE_SERIAL)
+    main()

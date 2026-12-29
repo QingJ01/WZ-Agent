@@ -44,6 +44,15 @@ data/mumu_config.json
 # Generated or private models
 models/*
 !models/.gitkeep
+*.pt
+*.pth
+*.onnx
+*.engine
+*.safetensors
+*.jsonl
+*.stats.json
+*_split.json
+*_report.json
 
 # Large third-party archives
 scrcpy/

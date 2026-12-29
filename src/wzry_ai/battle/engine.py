@@ -1,0 +1,295 @@
+"""One synchronous decision boundary shared by live, video and structured replay."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, replace
+from hashlib import sha256
+import json
+
+from wzry_ai.config.base import HERO_SELECT_PRIORITY, MINIMAP_SCALE_X, MINIMAP_SCALE_Y
+from wzry_ai.control.arbiter import arbitrate, Feedback
+from wzry_ai.game_manager.practice_flow import PracticeFlow
+from wzry_ai.runtime.contracts import Decision, Observation
+from .episode import Episode
+from .hero_registry import HERO_REGISTRY
+
+_AUTO = object()
+SUPPORTED = {v["key"] for v in HERO_REGISTRY.values()}
+
+
+class Engine:
+    def __init__(
+        self,
+        *,
+        nav=_AUTO,
+        heroes=None,
+        practice=False,
+        policy=None,
+        react_to_events=False,
+        scale=(MINIMAP_SCALE_X, MINIMAP_SCALE_Y),
+        concurrent=True,
+        levels=("level_ult", "level_1", "level_2"),
+    ):
+        self.map_error = ""
+        if nav is _AUTO:
+            from wzry_ai.resources.maps import NavigationMap
+
+            try:
+                nav = NavigationMap.load()
+            except (OSError, ValueError, KeyError) as exc:
+                self.map_error = type(exc).__name__
+                nav = None
+        self.nav = nav
+        self.heroes = tuple(heroes or HERO_SELECT_PRIORITY)
+        if len(set(self.heroes)) != len(self.heroes) or not set(self.heroes) <= SUPPORTED:
+            raise ValueError("选人顺序含重复或未支持的英雄")
+        if not all(type(v) is bool for v in (practice, concurrent, react_to_events)):
+            raise ValueError("决策开关必须是布尔值")
+        self.initial_practice = practice
+        self.scale = tuple(scale)
+        if len(self.scale) != 2 or not all(0 < c <= 1920 for c in self.scale):
+            raise ValueError("视野缩放比例不正确")
+        self.policy = policy
+        self.concurrent = concurrent
+        self.react_to_events = react_to_events
+        self.levels = tuple(levels)
+        if not set(self.levels) <= {"level_1", "level_2", "level_ult"}:
+            raise ValueError("升级优先级中存在未知动作")
+        self.episode = 0
+        self.awaiting_game = True
+        self.last = None
+        self.last_decision = None
+        self._reset(practice)
+        config = {
+            "heroes": list(self.heroes),
+            "practice": practice,
+            "concurrent": concurrent,
+            "scale": list(scale),
+            "levels": list(levels),
+            "react_to_events": react_to_events,
+        }
+        self.resources = {
+            "engine": "practice-v3",
+            "config": config,
+            "config_hash": sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
+            "map": nav.version if nav else None,
+            "policy": getattr(policy, "fingerprint", None),
+        }
+
+    def _clear(self):
+        self.context = None
+        self.identity = ""
+        self.identity_count = 0
+        self.identity_at = -100.0
+        self.feedback_log = Feedback()
+
+    def _reset(self, practice=False):
+        self.flow = PracticeFlow(self.heroes, practice=practice)
+        self.layout = None
+        self.locked_hero = ""
+        self._clear()
+
+    def _confirm(self, obs, ui):
+        if ui.ended:
+            # Reconfirmation after a temporary occlusion or a transport change
+            # must not split the same match across training partitions.
+            if ui.stage in {
+                "hall",
+                "battle_room",
+                "game_end",
+                "mvp_display",
+                "post_match_stats",
+                "return_to_room",
+            }:
+                self.awaiting_game = True
+            self.locked_hero = ""
+            self._clear()
+        if ui.blocked:
+            return ui.blocked
+        if ui.stage != "in_game":
+            return ""
+        found = (
+            [
+                m
+                for m in obs.minimap
+                if m.team == "self" and m.confidence >= 0.8 and 0 <= m.x < 360 and 0 <= m.y < 380
+            ]
+            if obs.fresh("minimap")
+            else []
+        )
+        if len(found) != 1:
+            if obs.at - self.identity_at > 0.65:
+                self._clear()
+            return "no_identity" if len(found) < 2 else "ambiguous_self"
+        key = found[0].key
+        if key not in SUPPORTED:
+            self._clear()
+            return "unsupported_hero"
+        if self.flow.selected and self.flow.selected != key:
+            self._clear()
+            return "selection_mismatch"
+        if key != self.identity:
+            self._clear()
+            self.identity = key
+            if self.locked_hero and self.locked_hero != key:
+                # Continue analysing the new identity only in observation mode.
+                self.flow.practice = False
+                self.identity_count = 1
+                self.identity_at = obs.at
+                return "identity_changed"
+        if obs.at - self.identity_at > 1.5:
+            self.identity_count = 0
+        self.identity_at = obs.at
+        self.identity_count += 1
+        if self.identity_count < 2:
+            return "confirming_identity"
+        if not self.context:
+            try:
+                self.context = Episode(key, self.nav, self.scale, self.levels, self.react_to_events)
+            except (ImportError, ValueError, AttributeError, KeyError):
+                self._clear()
+                return "strategy_unavailable"
+            self.locked_hero = key
+            if self.awaiting_game:
+                self.episode += 1
+                self.awaiting_game = False
+        return ""
+
+    def _rank(self, ctx, state, proposals, learned):
+        from wzry_ai.learning.metrics import PROTECTED, OFFENSIVE
+
+        original = tuple(proposals)
+        info, ranked = self.policy.consider(ctx.policy.key, state, original, learned)
+        selected, _ = arbitrate(
+            original,
+            allowed=ctx.policy.allowed,
+            stage="in_game",
+            concurrent=self.concurrent,
+            learned=learned,
+        )
+        baseline = next(
+            (i.action for i in selected if i.action in learned),
+            "stay_attached" if getattr(state, "yao_state", None) == "attached" else "no_op",
+        )
+        info = {**info, "rule": baseline}
+        if ranked is not None and baseline not in OFFENSIVE:
+            return {**info, "rejected": "protected"}, original
+        if ranked is None:
+            return info, original
+        # Independently verify that only one existing offensive proposal moved up.
+        changed = tuple(ranked)
+        if (
+            ctx.policy.key != "yao"
+            or not getattr(self.policy, "eligible", False)
+            or info.get("rejected")
+            or not changed
+            or len(original) != len(changed)
+            or not self.policy.threshold <= info["confidence"] <= 1
+            or any(p.action in PROTECTED | {"recall"} or p.priority >= 90 for p in original)
+        ):
+            raise ValueError("候选策略不能接管此局面")
+        first = changed[0]
+        names = OFFENSIVE & learned & self.policy.active
+        if first.action not in names or info["action"] != first.action or first.source != "policy":
+            raise ValueError("候选越权")
+        previous = next(p for p in original if p.action == first.action)
+        priority = max(p.priority for p in original if p.action in OFFENSIVE) + 1
+        if first != replace(previous, priority=priority, source="policy") or changed[1:] != tuple(
+            p for p in original if p is not previous
+        ):
+            raise ValueError("候选修改了动作内容")
+        return info, changed
+
+    def step(self, obs: Observation) -> Decision:
+        def idle(reason):
+            return Decision(obs.frame, obs.generation, self.episode, "", obs.ui.state, blocked=reason)
+
+        if self.last:
+            g, n, t = self.last
+            if obs.generation < g or (obs.generation == g and (obs.frame <= n or obs.at < t)):
+                return idle("out_of_order")
+            if obs.generation != g:
+                self._reset()
+        self.last = obs.generation, obs.frame, obs.at
+        self.last_decision = None
+        if self.layout is not None and self.layout != obs.layout:
+            self._clear()
+            return idle("layout_changed")
+        self.layout = obs.layout
+        ui = self.flow.step(obs)
+        pending = self.feedback_log
+        problem = self._confirm(obs, ui)
+        info = {"practice": self.flow.practice, "map_error": self.map_error}
+        proposals = []
+        state = None
+        hero = ""
+        allowed = {"tap"}
+        learned = ()
+        candidate = {}
+        if not problem and ui.stage == "in_game" and self.context:
+            ctx = self.context
+            hero = ctx.policy.display
+            battle, state, proposals, problem = ctx.step(obs)
+            info.update(battle)
+            allowed = ctx.policy.allowed
+            learned = ctx.policy.learned_actions
+            if self.policy and state and learned:
+                # An evaluator can only re-rank already legal proposals. A failed evaluator
+                # must leave the original rules intact.
+                try:
+                    candidate, proposals = self._rank(ctx, state, proposals, learned)
+                except Exception as exc:
+                    candidate = {"rejected": "policy_error", "detail": type(exc).__name__}
+        elif ui.intent and not problem:
+            proposals = [ui.intent]
+        info["feedback"] = pending.check(
+            obs,
+            linked_id=info.get("linked_id"),
+            allow_hud=bool(hero and not problem and pending is self.feedback_log),
+        )
+        accepted, rejected = arbitrate(
+            proposals, allowed=allowed, stage=ui.stage, concurrent=self.concurrent, learned=learned
+        )
+        d = Decision(
+            obs.frame,
+            obs.generation,
+            self.episode,
+            hero,
+            ui.stage,
+            info,
+            tuple(proposals),
+            accepted if not problem else (),
+            rejected,
+            problem,
+            asdict(state) if state else {},
+            candidate,
+        )
+        self.last_decision = d
+        return d
+
+    def feedback(self, obs, receipts, *, recorded=None, recorded_episode=None):
+        """Record only commands actually sent against this observation."""
+        d = self.last_decision
+        if not d or self.last != (obs.generation, obs.frame, obs.at):
+            return
+        actions = recorded if recorded is not None else d.accepted
+        episode = d.episode if recorded_episode is None else recorded_episode
+        by_id = {f"{obs.generation}/{episode}/{obs.frame}/{i}": a for i, a in enumerate(actions)}
+        for receipt in receipts:
+            intent = by_id.get(receipt.request_id)
+            if (
+                receipt.outcome != "sent"
+                or not intent
+                or receipt.action != intent.action
+                or receipt.target != intent.target
+            ):
+                continue
+            self.feedback_log.note(obs, receipt, intent)
+            if (
+                self.context
+                and d.hero
+                and not d.blocked
+                and intent.scope != "ui"
+                and intent.action in self.context.policy.allowed
+            ):
+                self.context.sent(intent, obs.at)

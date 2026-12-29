@@ -2,17 +2,18 @@
 优化的寻路算法模块 - 两层寻路系统
 
 提供：
-1. 骨架图全局路由（Dijkstra，<0.1ms）
-2. Clearance 加权 A*（局部优化，<5ms）
+1. 骨架图全局路由（Dijkstra）
+2. Clearance 加权 A* 和有界四邻域搜索
 3. Line-of-sight 路径平滑
 4. 路径缓存机制
 """
 
+from collections import deque
+
+import cv2
 import numpy as np
 from heapq import heappop, heappush
-from math import sqrt
 from typing import List, Tuple, Optional
-import time
 
 from wzry_ai.config.base import (
     PATHFINDING_MAX_ITERATIONS,
@@ -38,6 +39,12 @@ class OptimizedAStarPathfinder:
         self.inflated = map_layers.inflated_map
         self.clearance = map_layers.clearance_map
         self.grid_h, self.grid_w = self.inflated.shape
+        # With corner cutting disallowed every legal diagonal can also be
+        # traversed using two axial steps, so 4-connectivity is sufficient.
+        _, self.components = cv2.connectedComponents(
+            (self.inflated == 0).astype(np.uint8), connectivity=4
+        )
+        self.complete_searches = 0
 
         # 骨架图数据
         self.skeleton_nodes = map_layers.skeleton_nodes
@@ -81,44 +88,42 @@ class OptimizedAStarPathfinder:
             [(gx, gy), ...] 路点列表，或 None
         """
         # 边界检查
-        if not self._in_bounds(start[0], start[1]) or not self._in_bounds(
-            goal[0], goal[1]
-        ):
+        if not self._in_bounds(start[0], start[1]) or not self._in_bounds(goal[0], goal[1]):
             return None
 
-        # 起点/终点在障碍内时 snap
-        if self.inflated[start[1], start[0]] == 1:
-            start = self.map.snap_to_walkable(start[0], start[1])
-        if self.inflated[goal[1], goal[0]] == 1:
-            goal = self.map.snap_to_walkable(goal[0], goal[1])
-
-        # 距离太近不需要寻路
-        dx = abs(start[0] - goal[0])
-        dy = abs(start[1] - goal[1])
-        if dx + dy <= 3:
+        # Snapping an endpoint may put it on the other side of a wall.
+        if not all(self.map.is_walkable(*p) for p in (start, goal)):
+            return None
+        if self.components[start[1], start[0]] != self.components[goal[1], goal[0]]:
+            return None
+        if self._line_of_sight(start, goal):
             return [start, goal]
-
-        # 查缓存
         cache_key = self._cache_key(start, goal)
         if cache_key in self._cache:
-            return self._cache[cache_key]
+            return list(self._cache[cache_key])
 
-        # 尝试骨架图路由
         path = self._skeleton_route(start, goal)
-
-        # 回退到 clearance A*
-        if path is None or len(path) < 2:
+        if not path or not self._valid(path, start, goal):
             path = self._clearance_astar(start, goal)
-
-        # 路径平滑
-        if path and len(path) > 2:
-            path = self._smooth_path(path)
-
-        # 存缓存
-        if path:
-            self._put_cache(cache_key, path)
-
+        if not path:
+            # A* is intentionally budgeted, but budget exhaustion does not
+            # make a reachable endpoint unreachable. Search only safe cells.
+            self.complete_searches += 1
+            path = self._complete_route(start, goal)
+        if not path:
+            return None
+        path = self._smooth_path(path)
+        if not self._valid(path, start, goal):
+            return None
+        self._put_cache(cache_key, path.copy())
         return path
+
+    def _valid(self, path, start, goal):
+        return (
+            path[0] == start
+            and path[-1] == goal
+            and all(self._line_of_sight(a, b) for a, b in zip(path, path[1:]))
+        )
 
     def invalidate_cache(self):
         """清空路径缓存。"""
@@ -234,7 +239,10 @@ class OptimizedAStarPathfinder:
 
                 if not self._in_bounds(nx, ny):
                     continue
-                if self.inflated[ny, nx] == 1:
+                if self.inflated[ny, nx]:
+                    continue
+
+                if ddx and ddy and (self.inflated[cy, nx] or self.inflated[ny, cx]):
                     continue
 
                 neighbor = (nx, ny)
@@ -245,9 +253,7 @@ class OptimizedAStarPathfinder:
                 cl = float(self.clearance[ny, nx])
                 prox_penalty = 0.0
                 if cl < CLEARANCE_PENALTY_THRESHOLD:
-                    prox_penalty = (
-                        CLEARANCE_PENALTY_THRESHOLD - cl
-                    ) * CLEARANCE_PENALTY_WEIGHT
+                    prox_penalty = (CLEARANCE_PENALTY_THRESHOLD - cl) * CLEARANCE_PENALTY_WEIGHT
 
                 # 转向惩罚
                 new_dir = (ddx, ddy)
@@ -264,17 +270,35 @@ class OptimizedAStarPathfinder:
                     f_score = tentative_g + self._heuristic(neighbor, goal)
                     heappush(heap, (f_score, nx, ny))
 
-        # 迭代上限到了，返回到目前为止最接近目标的路径
-        if goal in parent or start == goal:
-            return self._reconstruct(parent, start, goal)
-
-        # 找已探索中离目标最近的点
-        if closed:
-            best = min(closed, key=lambda p: self._heuristic(p, goal))
-            if best != start:
-                return self._reconstruct(parent, start, best)
-
+        # A partial route is not proof of reachability.
         return None
+
+    def _complete_route(self, start, goal):
+        """Each cell is enqueued at most once. One byte per cell stores its parent."""
+        stride = self.grid_w + 2
+        parent = bytearray(np.pad(self.inflated.astype(np.uint8), 1, constant_values=1).tobytes())
+        origin = (start[1] + 1) * stride + start[0] + 1
+        target = (goal[1] + 1) * stride + goal[0] + 1
+        offsets = (1, stride, -1, -stride)
+        parent[origin] = 1
+        frontier = deque([origin])
+        while frontier and not parent[target]:
+            current = frontier.popleft()
+            for code, offset in enumerate(offsets, 2):
+                pos = current + offset
+                if not parent[pos]:
+                    parent[pos] = code
+                    frontier.append(pos)
+        if not parent[target]:
+            return None
+        path = []
+        pos = target
+        while pos != origin:
+            y, x = divmod(pos, stride)
+            path.append((x - 1, y - 1))
+            pos -= offsets[parent[pos] - 2]
+        path.append(start)
+        return path[::-1]
 
     # ==================== 路径平滑 ====================
 
@@ -288,7 +312,7 @@ class OptimizedAStarPathfinder:
         while i < len(path) - 1:
             farthest = i + 1
             # 从远到近尝试跳跃
-            for j in range(len(path) - 1, i + 1, -1):
+            for j in range(min(len(path) - 1, i + 128), i + 1, -1):
                 if self._line_of_sight(path[i], path[j]):
                     farthest = j
                     break
@@ -298,29 +322,26 @@ class OptimizedAStarPathfinder:
         return smoothed
 
     def _line_of_sight(self, p0: tuple, p1: tuple) -> bool:
-        """Bresenham 检查两点间是否有障碍（用 inflated_map）。"""
-        x0, y0 = p0
-        x1, y1 = p1
-        dx = abs(x1 - x0)
-        dy = abs(y1 - y0)
-        sx = 1 if x0 < x1 else -1
-        sy = 1 if y0 < y1 else -1
-        err = dx - dy
-
-        while True:
-            if self.inflated[y0, x0] == 1:
+        """Supercover from cell centre to cell centre, including both corner cells."""
+        if not self._in_bounds(*p0) or not self._in_bounds(*p1):
+            return False
+        x, y = p0
+        dx, dy = abs(p1[0] - x), abs(p1[1] - y)
+        sx, sy = (1 if x < p1[0] else -1), (1 if y < p1[1] else -1)
+        ix = iy = 0
+        while not self.inflated[y, x]:
+            if ix == dx and iy == dy:
+                return True
+            cross = (2 * ix + 1) * dy - (2 * iy + 1) * dx
+            if cross == 0 and (self.inflated[y, x + sx] or self.inflated[y + sy, x]):
                 return False
-            if x0 == x1 and y0 == y1:
-                break
-            e2 = 2 * err
-            if e2 > -dy:
-                err -= dy
-                x0 += sx
-            if e2 < dx:
-                err += dx
-                y0 += sy
-
-        return True
+            if cross <= 0:
+                x += sx
+                ix += 1
+            if cross >= 0:
+                y += sy
+                iy += 1
+        return False
 
     # ==================== 工具方法 ====================
 
@@ -340,14 +361,13 @@ class OptimizedAStarPathfinder:
         while cur != start:
             cur = parent.get(cur)
             if cur is None:
-                return [start, end]  # 回溯失败，返回直线
+                return []
             path.append(cur)
         path.reverse()
         return path
 
     def _cache_key(self, start: tuple, goal: tuple) -> tuple:
-        """量化到 3 格精度的缓存 key。"""
-        return (start[0] // 3, start[1] // 3, goal[0] // 3, goal[1] // 3)
+        return start, goal
 
     def _put_cache(self, key: tuple, path: list):
         """存入缓存，超限时淘汰最旧的。"""

@@ -1,265 +1,56 @@
 # WZ-Agent
 
-**基于计算机视觉与策略学习的王者荣耀自动化研究平台**
+用于研究王者荣耀 5v5 人机练习中的画面识别、辅助英雄决策与模仿学习。请在获得授权、符合平台规则且不会影响其他玩家的环境中使用。默认只观察。没有手机、检测权重或显卡也能回放规则、审阅样本、验证导航。
 
-> **声明**：本项目仅用于计算机视觉、自动化控制和智能体学习的学术研究。请勿在影响他人体验的环境中使用，使用前请自行确认是否符合游戏、平台和设备的相关规则。
+[本轮实现与验收](docs/upgrade/IMPLEMENTATION.md) · [架构](ARCHITECTURE.md) · [安装](docs/INSTALLATION.md) · [中文控制台](docs/GUI.md) · [文档索引](docs/README.md)
 
----
+## 先跑一次三英雄回放
 
-## 项目简介
+在项目根目录，用 Python 3.12 新建并激活虚拟环境。安装和激活命令见[安装说明](docs/INSTALLATION.md)。
 
-WZ-Agent 是一个运行在 Windows 上的王者荣耀辅助英雄自动化系统，支持 Android 真机与 MuMu 模拟器。系统通过 scrcpy/ADB 捕获游戏画面，使用三个 YOLO 模型进行实时视觉检测，结合规则引擎和可选的 PyTorch 策略模型完成辅助英雄（瑶、蔡文姬、明世隐）的全自动操控与训练数据采集。
-
-### 核心能力
-
-| 能力 | 说明 |
-|------|------|
-| **视觉检测** | 小地图英雄定位、血条识别、击杀/塔攻击事件检测（YOLO v8/v11） |
-| **UI 自动化** | 25+ 种游戏界面状态识别与自动推进（大厅、匹配、选人、结算） |
-| **战斗决策** | 四状态有限状态机（跟随/战斗/撤退/回城）+ 威胁分析 + 目标选择 |
-| **移动控制** | A* 寻路、8 方向移动、卡住检测（7 方向避障 + 回城兜底） |
-| **技能释放** | 英雄专属技能策略（瑶附身/护盾、蔡文姬治疗、明世隐增益） |
-| **策略学习** | 规则决策记录 + 人工示范采集 → MLP 策略训练 + 质量门控 |
-| **桌面 GUI** | Tkinter 控制台：设备管理、启停控制、日志监控、训练入口 |
-
----
-
-## 系统架构
-
-```mermaid
-graph TB
-    subgraph 入口
-        GUI[GUI.py<br/>Tkinter 控制台]
-        CLI[Master_Auto.py<br/>命令行入口]
-    end
-
-    subgraph 应用层 ["app/"]
-        Bootstrap[bootstrap<br/>环境初始化]
-        Services[services<br/>设备/帧源/线程]
-        Loop[game_loop<br/>主循环 30FPS]
-    end
-
-    subgraph 感知层
-        M1[Model1<br/>小地图 YOLO]
-        M2[Model2<br/>血条 YOLO]
-        M3[Model3<br/>事件 YOLO]
-        State[StateDetector<br/>UI 模板匹配]
-    end
-
-    subgraph 决策层
-        World[WorldState<br/>世界状态]
-        Threat[ThreatAnalyzer<br/>威胁分析]
-        FSM[BattleFSM<br/>战斗状态机]
-        Brain[DecisionBrain<br/>决策大脑]
-    end
-
-    subgraph 执行层
-        Move[Movement<br/>移动控制]
-        Skill[SkillLogic<br/>技能执行]
-        Click[ClickExecutor<br/>UI 点击]
-    end
-
-    subgraph 学习层
-        Record[DecisionRecorder<br/>决策记录]
-        Demo[HumanDemo<br/>人工示范]
-        Train[训练脚本<br/>MLP 策略]
-    end
-
-    GUI --> Bootstrap
-    CLI --> Bootstrap
-    Bootstrap --> Services --> Loop
-
-    Loop --> M1 & M2 & M3 & State
-
-    M1 & M2 --> World --> Threat --> FSM --> Brain
-
-    Brain --> Move & Skill
-    State --> Click
-    Brain --> Record
-    Demo --> Train
-    Record --> Train
+```sh
+python -m pip install -r requirements-base.txt
+python scripts/wz.py check --offline
+python scripts/wz.py example -o logs/tutorial
+python scripts/wz.py replay logs/tutorial/practice.jsonl --require-match -o logs/recomputed.jsonl
+python scripts/wz.py compare logs/tutorial/practice.jsonl logs/recomputed.jsonl --strict
 ```
 
-### 线程模型
+示例生成 167 帧合成轨迹、一份布局和两组各 10 局的教学数据。比较报告应显示 `changed=0`、`perception_changed=0`。再次运行请更换输出名。示例仅用于验证流程，不能作为产品质量或模型接管的依据。
 
-系统运行时包含 **5 个并行守护线程**，由 `ThreadSupervisor` 监控和自动重启：
+有 Tk 图形环境时运行 `python scripts/wz.py gui` 或 `python GUI.py`。在「回放」选择「生成离线示例」或打开上面的轨迹，单步查看界面、目标、技能建议和拦截原因。图形界面支持校准、实时、资源审核、纠错、训练和版本回退。命令行可用 `python scripts/wz.py -h` 查看全部子命令。
 
-```mermaid
-graph LR
-    subgraph 主线程
-        Loop[主循环<br/>帧分发 + 调试窗口]
-    end
+## 当前能力与证据
 
-    subgraph 检测线程
-        T1[Model1 线程<br/>小地图检测]
-        T2[Model2 线程<br/>血条检测]
-        T3[State 线程<br/>UI 状态检测]
-    end
+| 使用场景 | 实现 | 仍需验证 |
+|---|---|---|
+| 会话与回放 | ADB / scrcpy 共用单帧源，显式选设备。录像重跑检测，v3 JSONL 重跑决策，逐帧比较和脱敏导出 | Windows、Android、MuMu 连接、长运行、真实触点释放 |
+| 感知与资源 | 387 类小地图、3 类血条、可选 8 类事件。头像审核、数据集生成、地图版本校验、跟踪融合 | 未见过的对局、皮肤、照明、分辨率和真实标注集 |
+| 练习规则 | 28 个界面状态登记。瑶、蔡文姬、明世隐按局切换。跟随与保护分开评分，导航、施法和维护统一仲裁 | 仍缺 3 个界面的专用模板。未知界面暂停操作。完整三局设备验证待做 |
+| 学习与版本 | 人工示范和规则日志分开训练，按局拆分，冻结清单，在人工保留集比较。默认旁路，仅瑶的三个进攻动作可申请重排 | 缺合格人工保留集，未启用任何学习模型 |
 
-    subgraph 控制线程
-        T4[Battle 线程<br/>决策 + 移动]
-        T5[Skill 线程<br/>技能执行]
-    end
+## 接入本地画面
 
-    Loop -->|minimap_frame| T1
-    Loop -->|full_frame| T2
-    Loop -->|full_frame| T3
-    T1 -->|Queue| T4
-    T2 -->|Queue| T4
-    T4 -->|Queue| T5
-    T3 -->|auto-click| Click[设备]
+安装 `requirements-vision.txt`，把经核对的本地文件放入 `models/`。小地图为 `best_perfect.pt`，血条为 `WZRY-health.pt`，可选事件为 `wzry.pt`。权重、设备工具、录像和训练样本由使用者自行准备。预检先校验哈希，加载时核对标签次序。参考包内权重的对应关系见[评审](docs/upgrade/REFERENCE_AUDIT.md)。
+
+```sh
+python scripts/wz.py check --events
+python scripts/wz.py calibrate --video 1920x1080 --touch 1920x1080 -o logs/layout.json
+python scripts/wz.py replay logs/local.mp4 --layout logs/layout.json --events -o logs/detected.jsonl
 ```
 
----
-
-## 快速开始
-
-### 1. 环境准备
-
-- Windows 10/11、Python 3.11+
-- ADB（系统 PATH 中或在 GUI 中指定路径）
-- Android 真机开启 USB 调试，或 MuMu 模拟器开启 ADB
-
-### 2. 安装依赖
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-默认 scrcpy 帧源（推荐，高帧率）：
-
-```powershell
-pip install av==17.0.1
-pip install scrcpy-client==0.4.1 --no-deps
-```
-
-如果项目根目录存在 `scrcpy/` 本地工具包，运行时会优先使用其中的 `adb.exe` 和 `scrcpy-server`，并自动把 `scrcpy/` 加入 `PATH`。GUI 默认使用 `scrcpy` 强制帧源，Android 真机输入默认走 scrcpy control socket；如需兼容模式，可在 GUI 中切换为 `auto` 或 `ADB 截图`。该目录用于本机运行，不会提交到仓库。
-
-### 3. 放置模型
-
-将三个 YOLO 权重放入 `models/` 目录：
-
-```
-models/best_perfect.pt   # 小地图英雄检测
-models/WZRY-health.pt    # 血条检测
-models/wzry.pt           # 事件检测
-```
-
-### 4. 启动
-
-**GUI 方式**（推荐）：
-
-```powershell
-python GUI.py
-```
-
-**命令行方式**：
-
-```powershell
-python Master_Auto.py
-```
-
-> 首次使用建议关闭 AI 自动操作，先观察检测效果，确认正常后再开启。
-
-详细安装指南见 [docs/INSTALLATION.md](docs/INSTALLATION.md)。
-
----
-
-## 数据采集与训练
-
-### 自训练（规则决策记录）
-
-运行时自动记录规则策略的决策样本到 `logs/decision_records/`：
-
-```powershell
-python scripts/train_self_policy.py logs/decision_records --output models/self_policy.pt --epochs 20
-```
-
-### 人工示范
-
-在 GUI 中开启示范采集，数据写入 `logs/human_demos/`：
-
-```powershell
-python scripts/train_human_policy.py logs/human_demos --output models/human_policy.pt --epochs 20
-```
-
-### 质量门控
-
-训练报告会自动检查以下指标，不合格的模型将被拒绝启用：
-
-- 坐标越界数据
-- 运行时可执行动作样本不足
-- `no_op` 占比过高
-- 验证宏召回率过低
-
-详见 [docs/LEARNING.md](docs/LEARNING.md)。
-
----
-
-## 项目结构
-
-```
-wzry_ai/
-├── GUI.py / Master_Auto.py        # 入口（薄封装）
-├── src/wzry_ai/                   # 主代码包
-│   ├── app/                       #   应用编排：启动、服务、主循环
-│   ├── battle/                    #   战斗系统：FSM、决策、世界状态
-│   ├── detection/                 #   视觉检测：YOLO、寻路、地图
-│   ├── game_manager/              #   UI 状态机：模板匹配、选英雄
-│   ├── skills/                    #   技能系统：瑶/蔡文姬/明世隐
-│   ├── movement/                  #   移动控制：A* 寻路、卡住检测
-│   ├── learning/                  #   学习管道：示范采集、策略加载
-│   ├── device/                    #   设备层：ADB、scrcpy、MuMu
-│   ├── config/                    #   配置：常量、模板、按键映射
-│   └── utils/                     #   工具：日志、帧管理、键盘、OCR
-├── scripts/                       # CLI 启动器和训练脚本
-├── models/                        # YOLO 权重 + 策略模型（不提交）
-├── assets/                        # UI 模板图片、英雄素材
-├── data/                          # 地图数据、英雄特征
-├── logs/                          # 运行日志（不提交）
-├── tests/                         # 测试套件
-└── docs/                          # 详细文档
-```
-
----
-
-## 文档
-
-| 文档 | 内容 |
-|------|------|
-| [安装与运行](docs/INSTALLATION.md) | 从零搭建开发环境和首次启动 |
-| [GUI 使用说明](docs/GUI.md) | 控制台各功能模块详解 |
-| [配置与环境变量](docs/CONFIGURATION.md) | 全部环境变量参考 |
-| [学习与训练](docs/LEARNING.md) | 数据采集、模型训练与质量门控 |
-| [架构说明](ARCHITECTURE.md) | 模块划分、数据流与扩展指南 |
-| [排错指南](docs/TROUBLESHOOTING.md) | 常见问题与解决方案 |
-| [贡献指南](CONTRIBUTING.md) | 代码规范与提交流程 |
-| [发布检查清单](docs/RELEASE_CHECKLIST.md) | 发布前检查项 |
-| [测试说明](tests/README.md) | 测试运行与编写规范 |
-
----
+将画面尺寸换成自己的实际值。设备观察另需可用的 adb、已选设备和校准布局，详见[安装说明](docs/INSTALLATION.md)。观察和示范禁止自动操作。执行模式还要明确授权范围和设备，局内需识别人机入口或手动确认受控人机练习。断流、暂停和撤销后需重新启动才能再次授权。观察会使用采集通道，scrcpy 可能向设备临时目录传送服务端，完全离线请选择文件回放。
 
 ## 开发
 
-```powershell
-pip install -r requirements-dev.txt    # 安装开发依赖
-python -m pytest -q                     # 运行测试
-```
-
-### 仓库约定
-
-- `logs/`、`models/*.pt`、`.env`、`scrcpy.zip` 不提交到仓库
-- 不提交个人设备序列号、日志和训练数据
-- 发布前运行完整测试套件
-
----
+- 阅读[贡献指南](CONTRIBUTING.md)、[测试说明](tests/README.md)和[发布检查清单](docs/RELEASE_CHECKLIST.md)。
+- 所有运行代码在 `src/wzry_ai/`。根目录和 `scripts/` 只承担启动、兼容及参数转换。
+- 不提交个人设备标识、截图、权重、日志、训练数据、第三方安装包或本地配置。示例输出放在忽略的 `logs/`。
+- 查看[配置](docs/CONFIGURATION.md)、[学习流程](docs/LEARNING.md)和[排错指南](docs/TROUBLESHOOTING.md)。
 
 ## 许可证
 
-本项目采用 [GNU General Public License v3.0](LICENSE) 发布。
+本项目采用 [GNU General Public License v3.0](LICENSE)（GPL-3.0-only）发布。
 
 ## 鸣谢
 

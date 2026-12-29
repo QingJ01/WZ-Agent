@@ -1,303 +1,77 @@
-# WZ-Agent 架构说明
+# WZ-Agent 运行架构
 
-本文档描述项目的模块划分、运行时数据流和扩展边界，帮助开发者理解系统运作方式并判断改动应放在哪里。
+[实测与边界](docs/upgrade/IMPLEMENTATION.md) · [配置](docs/CONFIGURATION.md) · [测试](tests/README.md) · [早期规划](docs/UPGRADE_PLAN.md)
 
----
+## 1. 入口与所有权
 
-## 模块总览
-
-```mermaid
-graph TB
-    subgraph 入口层
-        GUI["GUI.py"]
-        CLI["Master_Auto.py"]
-        Scripts["scripts/"]
-    end
-
-    subgraph src/wzry_ai
-        App["app/<br/>应用编排"]
-        Device["device/<br/>设备接入"]
-        GM["game_manager/<br/>UI 状态机"]
-        Det["detection/<br/>视觉检测"]
-        Battle["battle/<br/>战斗决策"]
-        Skills["skills/<br/>技能执行"]
-        Move["movement/<br/>移动控制"]
-        Learn["learning/<br/>数据与策略"]
-        Config["config/<br/>配置常量"]
-        Utils["utils/<br/>基础工具"]
-    end
-
-    GUI --> App
-    CLI --> App
-    Scripts --> Learn
-
-    App --> Device & GM & Det & Battle & Skills & Move
-    Battle --> Det & Move & Skills
-    GM --> Device
-    Learn --> Battle
-    Config -.-> App & Det & Battle & Skills & Move & GM
-    Utils -.-> App & Det & Battle & Skills & Move & GM
-```
-
-入口脚本保持薄封装，只做 `sys.path` 设置和函数调用。**全部业务逻辑必须放在 `src/wzry_ai/` 内**。
-
----
-
-## 各模块职责
-
-### app/ — 应用编排
-
-| 文件 | 职责 |
-|------|------|
-| `bootstrap.py` | DPI 感知、H.264 stderr 过滤、ADB PATH 注入 |
-| `services.py` | `GameServices`：设备初始化、帧源创建、线程启动与监控 |
-| `game_loop.py` | 主循环：帧分发、小地图裁剪、调试窗口更新 |
-| `loop_handlers.py` | 检测线程管理：model1/model2/state 三线程分发 |
-| `orchestration.py` | 顶层 `main()`：bootstrap → services → loop |
-
-### device/ — 设备接入
-
-| 文件 | 职责 |
-|------|------|
-| `ADBTool.py` | ADB 命令封装（tap、swipe、screenshot、getevent） |
-| `ScrcpyTool.py` | scrcpy 客户端封装 |
-| `emulator_manager.py` | MuMu 模拟器窗口发现与 ADB 端口检测 |
-
-### game_manager/ — UI 状态机
-
-| 文件 | 职责 |
-|------|------|
-| `state_definitions.py` | `GameState` 枚举（25+ 种 UI 状态） |
-| `state_detector.py` | 分层 + 深度模板匹配，确认去抖（连续 3 帧） |
-| `template_matcher.py` | OpenCV 归一化互相关 + ROI 裁剪 |
-| `click_executor.py` | ADB tap/swipe 命令发送 |
-| `hero_selector.py` | 英雄优先级自动选择 |
-| `popup_handler.py` | 未知状态弹窗处理 |
-
-### detection/ — 视觉检测
-
-| 文件 | 职责 |
-|------|------|
-| `model1_detector.py` | 小地图 YOLO：自身（绿）/友方（蓝）/敌方（红）定位 + 时间加权平滑 |
-| `model2_detector.py` | 全屏 YOLO：血条检测 + HSV 颜色分析读取 HP% |
-| `model3_detector.py` | 全屏 YOLO：击杀/塔攻击等游戏事件检测 |
-| `modal_fusion.py` | Model1 + Model2 数据融合到统一坐标空间 |
-| `pathfinding_optimized.py` | 优化 A* 寻路（通行代价 + 转弯惩罚） |
-| `map_preprocessor.py` | 地图网格预处理（二值化 + 通行距离 + 骨架图） |
-
-### battle/ — 战斗决策
-
-| 文件 | 职责 |
-|------|------|
-| `world_state.py` | `WorldState` / `EntityState`：归一化游戏快照 |
-| `threat_analyzer.py` | 基于敌人距离和数量计算威胁等级（SAFE/MEDIUM/HIGH） |
-| `battle_fsm.py` | 四状态 FSM：FOLLOW → FIGHT → RETREAT → RECALL |
-| `yao_decision_brain.py` | 瑶决策大脑：规则产生排序动作列表 |
-| `target_selector.py` | 目标选择器 |
-| `decision_recorder.py` | JSONL 决策记录 |
-| `hero_registry.py` | 英雄 → 决策逻辑/技能逻辑的注册表 |
-
-### skills/ — 技能执行
-
-| 文件 | 职责 |
-|------|------|
-| `skill_base.py` | `SkillBase` ABC、`SkillConfig`、`SkillRegistry` |
-| `caiwenji_skill_logic_v2.py` | 蔡文姬技能运行时 |
-| `mingshiyin_skill_logic_v2.py` | 明世隐技能运行时 |
-| `generic_skill_manager.py` | 通用技能管理（非瑶英雄） |
-
-### movement/ — 移动控制
-
-| 文件 | 职责 |
-|------|------|
-| `unified_movement.py` | 移动主逻辑：A* 路径跟随、8 方向键盘输出、`StuckDetector` |
-| `base_follow_logic.py` | 跟随行为基类 |
-
-### learning/ — 数据与策略
-
-| 文件 | 职责 |
-|------|------|
-| `human_demo.py` | 人工示范采集（ADB getevent / Windows 键盘轮询） |
-| `human_policy.py` | 策略模型加载、质量门检查、动作词表定义 |
-
----
-
-## 运行时数据流
+`scripts/wz.py` 和 `python -m wzry_ai` 共用 [cli.py](src/wzry_ai/cli.py)。`GUI.py` 和 `gui` 打开 [Tk 控制台](src/wzry_ai/app/gui_launcher.py)。旧实时入口经 `app/orchestration.py` 进入同一个 [run_game_loop](src/wzry_ai/app/game_loop.py)。离线入口没有设备实例。检测、训练、窗口输入均在需要时加载相应依赖。
 
 ```mermaid
-sequenceDiagram
-    participant Loop as 主循环
-    participant M1 as Model1 线程
-    participant M2 as Model2 线程
-    participant ST as State 线程
-    participant BT as Battle 线程
-    participant SK as Skill 线程
-
-    Loop->>Loop: 获取帧, 裁剪小地图
-    par 三路检测并行
-        Loop->>M1: minimap_frame
-        M1->>M1: YOLO 检测敌友位置
-        M1->>BT: model1_data_queue
-
-        Loop->>M2: full_frame
-        M2->>M2: YOLO 检测血条 + HP%
-        M2->>BT: model2_data_queue
-
-        Loop->>ST: full_frame
-        ST->>ST: 模板匹配 UI 状态
-        ST->>ST: 自动点击（选人/确认等）
-    end
-
-    BT->>BT: WorldStateBuilder.build()
-    BT->>BT: ThreatAnalyzer → 威胁等级
-    BT->>BT: BattleFSM → 状态转换
-    BT->>BT: DecisionBrain → 动作列表
-    BT->>BT: UnifiedMovement → WASD
-    BT->>SK: skill_queue.put(action)
-    SK->>SK: 执行技能按键
+flowchart TD
+  UI[中文控制台或 CLI] --> S[Session 与 GameServices]
+  S --> F[选定设备的 scrcpy 或 ADB]
+  F --> H[FrameHub 最新只读帧]
+  H --> V[Vision 共享感知]
+  Movie[录像或图片] --> V
+  V --> O[Observation]
+  Trace[v3 观测轨迹] --> O
+  O --> E[Engine.step]
+  E --> U[练习界面与英雄确认]
+  U --> C[每局独立上下文]
+  C --> T[实体表与事件时间线]
+  T --> N[跟随与保护目标 / 导航]
+  T --> Skills[英雄规则 / 可选候选]
+  N --> A[仲裁]
+  Skills --> A
+  U --> A
+  A --> D[Decision]
+  D --> L[轨迹 / 预览 / 差异报告]
+  D --> W[会话唯一 Dispatcher]
+  W --> G[Gate 逐次授权与范围检查]
+  G --> B[ADB / scrcpy / Win32]
+  B --> R[Receipt 与后续视觉反馈]
+  R --> E
+  R --> L
+  L --> Data[按局审核 / 训练 / 保留集评估 / 版本库]
 ```
 
----
+图中的 Dispatcher 只在实时会话存在，观察和示范的设备操作范围为空。练习界面也只能产生建议。离线文件至多产生新轨迹和本地报告。
 
-## 战斗状态机
+## 2. 画面、坐标和时序
 
-```mermaid
-stateDiagram-v2
-    [*] --> FOLLOW
+- [GameServices](src/wzry_ai/app/services.py) 只绑定显式序列号，维护实际帧源。scrcpy 的解码、控制请求与首帧等待分开。自动回退和重连先撤权，使旧代次回调失效。MuMu 依所选端口确认窗口。不能唯一确定时中止。
+- [FrameHub](src/wzry_ai/runtime/frame_hub.py) 复制一次源图并只读发布。每个 Cursor 有独立读进度。单槽只保留最新画面，慢消费者会跳过旧帧。时钟使用单调时间。采集代次、帧号和时间共同约束顺序，退回旧代或时间倒退会被拒绝。
+- [Layout](src/wzry_ai/runtime/layout.py) 把视频裁切、旋转与触控坐标连接到 1920×1080 屏幕和 360×380 小地图。原始 getevent、设备触控、视频、归一屏幕、小地图和导航网格各有转换入口。校准版本指纹随轨迹保存，运行中画幅不匹配会停止会话。
+- [Session](src/wzry_ai/app/session.py) 持有感知 worker、容量为 1 的处理结果队列、可选采集 worker、命令通道与唯一决策循环。感知、输入、GUI 不各跑一套英雄状态。监督器负责停机、心跳、预算和 join。暂停时清空示范输入，恢复时忽略暂停前帧，不恢复控制。退出先释放触点再关闭采集。
+- GUI 与实时子进程用单向命令文件、原子更新的状态文件通信。完整画面和小地图分别按需保留最后一帧。原图与标注共用一个位置。重算、审核等长任务在后台处理，由 Tk 主线程应用结果。
 
-    FOLLOW --> FIGHT: 检测到敌人且血量充足
-    FOLLOW --> RETREAT: 血量低于阈值
-    FOLLOW --> RECALL: 长时间无战斗且血量低
+## 3. 感知与局势
 
-    FIGHT --> FOLLOW: 敌人脱离范围
-    FIGHT --> RETREAT: 血量骤降
-    FIGHT --> RECALL: 队友全部阵亡
+[contracts.py](src/wzry_ai/runtime/contracts.py) 定义了 Observation、Detection、Interface、Event、Intent、Decision 和 Receipt。Observation 携带每一路的有效性、观测龄和耗时。空检测、未调度、关闭、超时和失败有不同语义。缺失生命值或技能状态保持未知。
 
-    RETREAT --> FOLLOW: 脱离危险区域
-    RETREAT --> RECALL: 撤退后血量仍低
+[Vision](src/wzry_ai/detection/vision.py) 先归一画面，按 [模型清单](src/wzry_ai/config/model_manifest.py) 启用小地图和血条检测，可单独开启事件。UI 和事件默认按 4 Hz、3 Hz 调度。实时[事件采样器](src/wzry_ai/detection/event_sampler.py)由监督器管理，待处理帧和完成结果各一槽。切换身份、界面、代次或从暂停恢复后，旧结果失效。事件观测超过 500 毫秒丢弃，保命时限从源帧时刻算起。录像保持同步，实时轨迹则回放实际收到的观测。界面识别仅返回状态、可见控件与分数。图标和局部模板返回形态、就绪、链接、姿态等信号。明世隐链接对象需图标和连接线共同支持。
 
-    RECALL --> FOLLOW: 回城完成，血量恢复
-```
+[跟踪融合](src/wzry_ai/detection/fusion.py) 根据阵营、方向、距离和历史轨迹关联头像与血条。冲突或遮挡时允许匿名实体，避免硬认目标。事件进入开始、持续和结束时间线。无法归属的威胁不单独触发保命动作。事件反应默认关闭。
 
----
+[地图构建](src/wzry_ai/resources/maps.py) 将网格或多边形转换为版本化的二值图、膨胀层、距离层及导航派生数据。加载时校验版本、尺寸和各层内容。内置图绑定已核验的层，旧文本图不得混装。路径搜索先检查连通性，限制对角穿角。A* 预算耗尽后可用四邻域搜索补全。路径压缩和直接移动都需要检查沿途栅格。
 
-## 三层策略架构
+## 4. 一局如何推进
 
-```mermaid
-graph LR
-    subgraph 规则层
-        Rules[确定性规则<br/>保命 > 附身 > 技能 > 普攻]
-    end
+1. [PracticeFlow](src/wzry_ai/game_manager/practice_flow.py) 对界面观察做防抖、退避、重试和状态前置检查，保留人机入口上下文。支持首选、占用改选、取消匹配、结算与下一局。未知界面、未核对的弹窗和无对局上下文的结算不发送动作。
+2. [Engine](src/wzry_ai/battle/engine.py) 只接受按序观测。自身身份连续确认后由 [hero_registry](src/wzry_ai/battle/hero_registry.py) 创建唯一的英雄策略。失去身份时停止相关操作。重连、遮挡和真实换局分别处理，减少把同一场的片段拆进不同训练分区的风险。正常跨局销毁上下文、清空冷却与旧反馈。
+3. [Episode](src/wzry_ai/battle/episode.py) 更新实体、事件和战斗状态。[导航](src/wzry_ai/movement/navigation.py) 将跟随位置与保护对象分开评分，加入切换迟滞、失联超时、仅小地图降级和有限脱困。位置不明时不猜方向。撤退和回城会重新评估威胁。
+4. [三英雄规则](src/wzry_ai/skills/support_policy_v2.py) 共享每局接口。瑶复用决策脑处理正常、附身和鹿灵。蔡文姬根据覆盖、血量和敌情建议治疗与控制。明世隐处理断链、切换、明确链接下的治疗和自身保命。维护请求要求画面证据。按键含义由 [config/keys.py](src/wzry_ai/config/keys.py) 统一维护。
+5. [仲裁](src/wzry_ai/control/arbiter.py) 检查动作格式、阶段、能力、互斥、触点并发和时效。候选只可重排三种已有进攻动作。ADB 单触点路径不并发。局内建议有效期上限 250 毫秒，UI 上限 450 毫秒。
+6. [Dispatcher](src/wzry_ai/control/dispatch.py) 再核对英雄、局号、请求顺序、画面、目标及可见控件。[Gate](src/wzry_ai/control/permissions.py) 将权限绑定设备、范围、线程和时限。撤销永久有效，仅能释放已持有的接触。反馈以请求号对齐。发送成功后仍要在后续帧验证，超时为未确认。明世隐换链还需实体 ID 一致。
 
-    subgraph 记录层
-        Recorder[DecisionRecorder<br/>JSONL 训练样本]
-    end
+## 5. 回放与学习
 
-    subgraph 模型层
-        MLP[PyTorch MLP<br/>40+ 状态特征 → 动作标签]
-        Gate[质量门控<br/>拒绝不合格模型]
-    end
+- [录像](src/wzry_ai/replay/video.py) 将帧序号与视频时间变成可重复观测。[播放器](src/wzry_ai/replay/player.py) 也可以从 v3 JSONL 直接读取观测。快退会重新构造并重演历史。新策略的建议与原始已发送回执分开保存，防止把另一套动作当成实测。
+- [轨迹格式](src/wzry_ai/replay/trace.py) 保存一行会话头和逐帧记录。按代次与帧号对齐比较，分别列出感知字段差异、动作、目标、阶段和拒绝原因。耗时抖动不计入感知内容差异。导出由 [redact.py](src/wzry_ai/replay/redact.py) 用允许字段重新生成，省略原始画面、输入和绝对时钟。
+- [采集](src/wzry_ai/learning/capture.py) 使用设备时间校准或目标窗口按键边沿。[样本审核](src/wzry_ai/learning/samples.py) 只匹配操作前的观测，区分人工、规则和模型。训练先分局，再拟合。检查点绑定特征版本、动作索引与报告。[版本库](src/wzry_ai/learning/candidates.py) 按内容归档、比对、回退。详见[学习流程](docs/LEARNING.md)。
 
-    Rules -->|每帧记录| Recorder
-    Recorder -->|离线训练| MLP
-    MLP --> Gate
-    Gate -->|通过| Runtime[可选接管规则决策]
-```
+## 6. 扩展与回归
 
-**运行时可执行动作**（9 种）：
+新增英雄时登记英雄键、显示名、允许动作、界面模板和策略工厂，增加保护、禁止和跨局测试。新增模型时登记来源、文件哈希、标签摘要和输入约束，补错误角色与禁用路径测试。新增布局或地图版本时补往返与错版测试。所有新环境变量同步 [.env.example](.env.example) 和 [配置表](docs/CONFIGURATION.md)。
 
-| 动作 | 说明 |
-|------|------|
-| `no_op` | 不操作 |
-| `stay_attached` | 保持附身 |
-| `cast_q` | 释放一技能 |
-| `cast_e` | 释放二技能 |
-| `attach_teammate` | 附身队友 |
-| `cast_f` | 召唤师技能 |
-| `cast_active_item` | 主动装备 |
-| `recover` | 回复/治疗 |
-| `basic_attack` | 普通攻击 |
-
-`move`、`touch`、`buy_item`、升级技能等由规则侧处理，不经模型接管。
-
----
-
-## 设备抽象
-
-```mermaid
-graph TB
-    subgraph 帧源
-        Scrcpy[scrcpy 视频流<br/>高帧率]
-        ADB_SS[ADB 截图<br/>低帧率兜底]
-    end
-
-    subgraph 输入
-        KB[Windows PostMessage<br/>键盘注入]
-        ADB_T[ADB touch/swipe]
-    end
-
-    Scrcpy -->|首帧失败| ADB_SS
-    
-    KB -->|MuMu 模拟器| Device[游戏设备]
-    ADB_T -->|Android 真机| Device
-```
-
-关键环境变量：
-
-| 变量 | 说明 |
-|------|------|
-| `WZRY_DEVICE_MODE` | `auto` / `android` / `mumu` |
-| `WZRY_ADB_PATH` | adb 可执行文件路径 |
-| `WZRY_ADB_DEVICE` | ADB serial |
-| `WZRY_TOUCH_SIZE` | 游戏横屏坐标平面（默认 `2400x1080`） |
-
----
-
-## GUI 架构
-
-`src/wzry_ai/app/gui_launcher.py` 采用纯函数 + Tkinter 视图分离：
-
-- **纯函数**：ADB 设备解析、环境变量生成、模型校验、训练目录校验
-- **`RuntimeProcessController`**：运行进程管理
-- **`TrainingProcessController`**：训练进程管理
-- **`GuiLauncherApp`**：仅负责控件布局、事件绑定和日志展示
-
-测试覆盖纯函数和进程控制器，避免依赖真实桌面窗口。
-
----
-
-## 资源路径解析
-
-所有资源路径通过 `wzry_ai.utils.resource_resolver.RuntimePathResolver` 解析，避免硬编码绝对路径：
-
-| 目录 | 内容 | 是否提交 |
-|------|------|----------|
-| `assets/` | UI 模板图片、英雄素材 | 是 |
-| `data/` | 地图网格、英雄特征 | 是 |
-| `models/` | YOLO 权重、策略模型 | 否 |
-| `logs/` | 运行日志、训练数据 | 否 |
-
----
-
-## 扩展新英雄
-
-添加新英雄需要以下步骤，**不要**在 `Master_Auto.py` 中添加英雄逻辑：
-
-1. `config/heroes/` — 添加英雄映射和状态配置
-2. `skills/` — 创建 `<hero>_skill_logic_v2.py` 技能运行时
-3. `battle/hero_registry.py` — 注册英雄的决策逻辑和技能逻辑类
-4. `assets/templates/hero_skills/` — 添加技能模板图片
-5. `tests/` — 添加测试覆盖动作选择、技能执行和资源解析
-
----
-
-## 测试边界
-
-自动测试以纯逻辑为主，**不应**要求：
-
-- 已连接 Android 设备
-- 已启动 MuMu 模拟器
-- 已安装完整 YOLO 权重
-- 游戏处于指定状态
-
-真实设备相关测试使用 skip 或 mock，避免 CI 阻塞。
+`utils/frame_manager.py`、旧技能线程和旧训练函数用于兼容现有导入。新实时主循环只使用上文的会话、每局引擎和写入路径。变更时从主入口追踪真实调用，并执行[分层回归](tests/README.md)。

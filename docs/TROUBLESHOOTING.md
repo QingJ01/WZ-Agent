@@ -1,135 +1,32 @@
 # 排错指南
 
----
+先在仓库根目录运行 `python scripts/wz.py check --offline`。再用 [README 的示例](../README.md) 重算规则。要查录像检测时去掉 `--offline`，确认模型和布局。仅在确实需要读设备时指定 `--device SERIAL`。
 
-## GUI 启动失败
+| 症状或拒绝原因 | 检查与恢复 |
+|---|---|
+| GUI 导入失败或没有显示 | 确认当前 Python 能导入 tkinter、PIL.ImageTk，有可用显示服务。无显示的机器先走命令行 |
+| 模型缺失、未登记或角色错误 | 按[模型清单](../src/wzry_ai/config/model_manifest.py)核对内容哈希和角色，确认配置在启动前生效。387、369、80 类文件不可混用。不使用事件时关掉事件选项 |
+| 找不到 adb，设备列表为空 | 检查 adb 路径、USB 调试授权和 `adb devices -l`。多设备不能猜选。MuMu 要核对本地端口、窗口与目标实例，无法唯一绑定时停止 |
+| 无法导入 scrcpy 或 av | 按[安装说明](INSTALLATION.md)分开安装 Android 支撑包与客户端。若提示 pkg_resources，核对 setuptools 版本。用 ADB 截图观察可分离解码故障 |
+| scrcpy 黑屏、首帧超时 | 检查授权、服务端与客户端版本、设备画面方向。强制源会报错，auto 可回退 ADB 观察。回退后需重新检查画面、布局和授权 |
+| 调试窗口或日志乱码 | 关闭调试窗口选项。PowerShell 可设置 `$env:PYTHONUTF8 = "1"` 和 `$env:PYTHONIOENCODING = "utf-8:replace"` 后重启 |
+| unknown_ui、manual_intervention、ambiguous_continue | 遮挡、弹窗、缺专用模板或无结算上下文。人工处理后恢复观察，先核对小地图和界面裁切。避免盲点通用确认按钮 |
+| confirming_identity、no_identity、unsupported_hero | 等待连续两帧确认自身。检查自己所在绿色类别、英雄选择与技能图标。不支持的英雄不创建技能实例 |
+| practice_unconfirmed、scope_denied | 检查是否确为受控人机练习、模式和本次授权范围。观察与示范只产生建议。未在受控练习时继续保持观察 |
+| revoked、expired、identity_changed | 断流、暂停、主动撤销或身份变更会阻断。查看帧龄、丢帧与处理延迟。先停止并确认已释放，再检查布局和连接 |
+| 触点偏移、layout_changed | 分开核对原始画面与触控尺寸、黑边、旋转和 getevent 轴范围。以校准预览复核，另存布局后再观察 |
+| map_unavailable、unreachable、stuck_stop | 恢复整套内置图或按[地图说明](RESOURCES.md)重建，核对锚点、旋转、半径和端点，不要只覆盖单个图层 |
+| 训练没有有效行 | 确认来源为人工或已发送规则、英雄为瑶、同局状态有效。用 `audit --samples` 看排除原因，核对时钟和坐标。纯观察轨迹不能充当示范 |
+| 模型已训练但只能旁路 | 对照 `_report.json` 中的 `eligible` 和 `exclusions`。合成、无局号、无人工留出、缺少独立事件和质量未达标均不能接管。检查权重与报告配对 |
+| 输出已存在或复核指纹不符 | 使用新版本名。原始输入变化后重新审核和冻结拆分，保留原版本用于追溯 |
+| 同一轨迹重算不同 | 先用 `--require-match` 核对决策资源，再用 `compare --strict` 检查感知和决策差异、缺帧与代次。录像重跑还需一致的视觉模型、布局和采样频率 |
 
-**检查依赖安装**：
+## 提交诊断
 
-```powershell
-pip install -r requirements.txt
-python GUI.py
+建议记录版本、平台、帧源、画面与触控尺寸、布局和地图指纹、首个异常帧、期望行为、实际拒绝原因和最短复现命令。分享时先输出新的脱敏片段并复核内容。
+
+```sh
+python scripts/wz.py export logs/observe.jsonl --first 20 --last 50 -o logs/diagnostic.jsonl
 ```
 
-如果提示找不到 `wzry_ai`，确认命令在仓库根目录执行。
-
----
-
-## ADB 设备为空
-
-运行 `adb devices -l` 检查设备列表。
-
-**真机**：
-- 确认 USB 调试已开启
-- 手机上已确认调试授权弹窗
-- 优先使用项目根目录 `scrcpy/adb.exe`；运行时会自动把 `scrcpy/` 加入 `PATH`，避免多版本 ADB 混用
-
-**MuMu**：
-- 确认模拟器已启动
-- ADB 端口可连接（通常 `127.0.0.1:7555`）
-- GUI 中选择 MuMu ADB 模式或手动填写 serial
-
----
-
-## 找不到 MuMu 窗口
-
-- 如果使用真机，不需要 MuMu 窗口 — 选择「真机 ADB」模式
-- 确认模拟器窗口可见且标题包含 MuMu
-- 确认分辨率和模板资源匹配
-
----
-
-## scrcpy 黑屏或首帧失败
-
-默认 `WZRY_FRAME_SOURCE=scrcpy`，首帧失败时不会再静默回退到 ADB 截图，日志中会出现：
-
-```
-scrcpy 在 10.0 秒内未收到有效首帧，已禁止回退 ADB 截图
-```
-
-优先检查：
-
-```powershell
-pip install av==17.0.1
-pip install scrcpy-client==0.4.1 --no-deps
-```
-
-同时确认手机已授权 USB 调试、屏幕已解锁、项目根目录存在 `scrcpy/adb.exe` 和 `scrcpy/scrcpy-server`。Android 16 等新系统需要本地官方 `scrcpy-server`，否则 Python scrcpy-client 自带的旧 server 可能连上但不出首帧。如果只是临时验证流程，可在 GUI 中把“视觉帧源模式”切换为 `scrcpy 优先，失败后 ADB 截图`，或设置：
-
-```powershell
-$env:WZRY_FRAME_SOURCE = "auto"
-$env:WZRY_INPUT_MODE = "adb"
-```
-
----
-
-## 日志乱码
-
-在 PowerShell 中设置编码：
-
-```powershell
-$env:PYTHONIOENCODING = "utf-8:replace"
-$env:PYTHONUTF8 = "1"
-```
-
-GUI 启动的子进程已默认设置这两个变量。
-
----
-
-## EVE / EVE Check 弹窗
-
-这是 OpenCV 调试窗口，用于观察检测画面。普通运行不需要，GUI 中默认关闭「显示 EVE / EVE Check 调试窗口」。
-
----
-
-## 训练成功但模型不可启用
-
-查看训练报告最后几行，常见原因：
-
-| 原因 | 解决方法 |
-|------|----------|
-| `no_op` 占比过高 | 数据中大部分是不操作，重点采集技能/攻击动作 |
-| 可执行动作样本过少 | 数据主要是 `move`/`touch`，需要采集更多技能动作 |
-| 触摸坐标越界 | 人工示范时坐标映射错误，清理旧数据重新录制 |
-| 某些动作只有几条 | 继续采集缺失动作的样本 |
-
----
-
-## 人工示范没有生成 JSONL
-
-逐项检查：
-
-1. GUI 中是否勾选「启用示范数据采集」
-2. 运行时是否已进入对局并产生战斗状态
-3. 真机模式：`adb shell getevent -lt` 是否能读到数据
-4. MuMu 模式：是否安装 `pywin32` 且能读取键盘状态
-
----
-
-## 真机触摸坐标不对
-
-默认配置：
-
-```
-WZRY_TOUCH_SIZE=2400x1080
-WZRY_TOUCH_RAW_TRANSFORM=identity
-```
-
-如果训练报告提示大量坐标越界，说明原始触摸坐标未正确转换。解决方法：
-
-- 在 GUI 中填写原始触摸分辨率（如 `10800x24000`）
-- 或清空 `WZRY_TOUCH_RAW_SIZE` 让运行时自动检测
-
----
-
-## AI 不操作
-
-按优先级逐项排查：
-
-1. GUI 中「AI 自动操作」是否已启用
-2. 当前是否在对局中，检测系统能否识别血条和小地图
-3. 策略模型是否被质量门拒绝
-4. 规则策略是否选择了 `no_op` 或 `stay_attached`
-5. 日志是否显示设备输入失败
-
-> 如果只是想录数据，AI 不操作是正常的 — 保持 `WZRY_AI_CONTROL_ENABLED=0` 即可。
+不要上传原始日志、设备序列号、路径、完整屏幕、账号、聊天、触摸流或权重。若停止时显示未确认释放，先检查设备实际状态，再开始下一次会话。

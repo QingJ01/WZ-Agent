@@ -31,10 +31,22 @@
 
 ```powershell
 python -m pytest -q
-python -m py_compile scripts/train_human_policy.py scripts/train_self_policy.py src/wzry_ai/app/gui_launcher.py src/wzry_ai/learning/human_demo.py src/wzry_ai/learning/human_policy.py
+python -m pytest -q -m practice
+python -m compileall -q src scripts tests GUI.py Master_Auto.py
+python scripts/wz.py check --offline
 ```
 
 ---
+
+## 练习版额外验收
+
+- [ ] 干净目录不含权重和历史日志，基础依赖完成 `check --offline` 和固定场景
+- [ ] 用 `example` 生成三英雄轨迹，重复三次 `replay --require-match` 与 `compare --strict` 无差异
+- [ ] 三个模型、标签顺序、布局、地图和候选策略均能核对指纹。缺失、错版和损坏路径符合预期
+- [ ] 观察、示范与回放均无自动输入。错设备、错身份、旧代次、过期和禁止动作均被拒绝
+- [ ] 新版本按局拆分。保留候选、报告、纠错表、拆分清单及上一版归档。验证降级和回退
+- [ ] 列出每个平台、帧源和控制后端的实际通过证据。按[验收计划](upgrade/DELIVERY.md)补足设备、三局切换、停止释放和长时间延迟数据
+- [ ] 核对远端 CI、发布物清单、第三方许可及回滚流程。未签收的平台明确标为待验证
 
 ## 法务与合规
 

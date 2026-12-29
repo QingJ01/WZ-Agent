@@ -12,6 +12,20 @@ python -m pytest -q
 
 ---
 
+## 固定场景与分层回归
+
+`python -m pytest -q -m practice` 直接运行 30 个固定逻辑场景，编号与实现见[验收记录](../docs/upgrade/IMPLEMENTATION.md)。输入使用合成观测、网格或模拟设备。真实录像、实机输入和平台验收单独记录。
+
+| 阶段 | 重点测试文件 |
+|---|---|
+| M0 | test_control_permissions、test_feature_parity、test_model_manifest、test_operator_docs |
+| M1 | test_session_runtime、test_live_session、test_dual_replay、test_cli |
+| M2 | test_resource_pipeline、test_observation_fusion、test_vision_session |
+| M3 | test_practice_flow、test_episode_engine、test_action_writer、test_practice_cases、test_runtime_safeguards |
+| M4 | test_learning_timeline、test_policy_candidates、test_console_flow |
+
+装 `requirements-test.txt` 可运行基础套件。额外安装 Torch、scrcpy-client 及适配依赖可以验证训练和传输模拟。显示服务可用时测试会创建隐藏 Tk 窗口，Linux 可用 `xvfb-run -a python -m pytest -q`。所有构造的演示和模型请放临时目录。回放与训练的端到端命令见[学习流程](../docs/LEARNING.md)。
+
 ## 定向测试
 
 | 测试范围 | 命令 |
@@ -35,4 +49,4 @@ python -m pytest -q
 
 ## 跳过项
 
-部分 `services` 测试需要真实设备连接，会在无设备环境中自动跳过，避免 CI 阻塞。
+用 `python -m pytest -q -rs` 核对当前跳过原因。未安装 Torch、scrcpy、缺少本地工具目录、Windows adb 二进制或 Tk 显示服务时，相应测试会跳过。应记录实际环境，不将跳过计为通过。

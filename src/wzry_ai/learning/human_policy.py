@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, is_dataclass
 import json
 import os
 from pathlib import Path
+import pickle
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from wzry_ai.utils.logging_utils import get_logger
@@ -43,17 +44,16 @@ RUNTIME_EXECUTABLE_ACTION_NAMES = {
     "cast_active_item",
     "recover",
     "basic_attack",
-    "level_ult",
-    "level_1",
-    "level_2",
-    "buy_item",
 }
 MIN_RUNTIME_EXECUTABLE_ACTION_RATIO = 0.10
 MAX_NO_OP_ACTION_RATIO = 0.90
 MIN_VALIDATION_MACRO_RECALL = 0.35
 
 YAO_STATES = ("unknown", "normal", "attached", "deer")
-BATTLE_STATES = ("follow", "fight", "retreat", "push")
+FEATURE_VERSION = 2
+FEATURE_DIM = 42
+LEGACY_BATTLE_STATES = ("follow", "fight", "retreat", "push")
+BATTLE_STATES = ("follow", "fight", "retreat", "recall")
 SKILL_POLICIES = ("disabled", "conservative", "aggressive", "defensive")
 COOLDOWN_KEYS = (
     "q_ready",
@@ -91,15 +91,19 @@ class HumanPolicyRuntime:
         input_dim: int,
         confidence_threshold: float,
         predictor: Optional[Callable[[list[float]], HumanPolicyPrediction]] = None,
+        feature_version: int = FEATURE_VERSION,
     ):
         self.model = model
         self.actions = tuple(actions)
         self.input_dim = int(input_dim)
         self.confidence_threshold = float(confidence_threshold)
         self.predictor = predictor
+        self.feature_version = feature_version
 
     def predict(self, state: Any) -> HumanPolicyPrediction | None:
-        features = self._resize_features(extract_features(_serialize(state)))
+        features = extract_features(state, version=self.feature_version)
+        if len(features) != self.input_dim:
+            raise ValueError(f"策略输入维度不匹配，期望 {self.input_dim}，实际 {len(features)}")
         if self.predictor is not None:
             return self.predictor(features)
         if self.model is None:
@@ -123,13 +127,6 @@ class HumanPolicyRuntime:
             action=self.actions[action_index],
             confidence=float(confidence.item()),
         )
-
-    def _resize_features(self, features: list[float]) -> list[float]:
-        if len(features) < self.input_dim:
-            return features + [0.0] * (self.input_dim - len(features))
-        if len(features) > self.input_dim:
-            return features[: self.input_dim]
-        return features
 
 
 def build_human_policy_from_env() -> HumanPolicyRuntime | None:
@@ -157,6 +154,7 @@ def load_human_policy(
     path: str | Path,
     *,
     confidence_threshold: float = 0.80,
+    offline: bool = False,
 ) -> HumanPolicyRuntime:
     try:
         import torch
@@ -166,24 +164,73 @@ def load_human_policy(
     checkpoint_path = Path(path)
     if not checkpoint_path.exists():
         raise FileNotFoundError(str(checkpoint_path))
-    checkpoint = torch.load(checkpoint_path, map_location="cpu")
-    quality_error = validate_policy_training_report_for_runtime(
-        _checkpoint_training_report(checkpoint)
-        or _load_adjacent_training_report(checkpoint_path)
-    )
-    if quality_error is not None:
-        raise RuntimeError(quality_error)
-    input_dim = int(checkpoint["input_dim"])
-    actions = tuple(checkpoint.get("actions") or ACTION_NAMES)
+    try:
+        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    except (
+        pickle.UnpicklingError,
+        EOFError,
+        RuntimeError,
+        ValueError,
+        IndexError,
+        KeyError,
+        TypeError,
+    ) as exc:
+        raise RuntimeError("策略权重损坏或格式不受支持") from exc
+    if not isinstance(checkpoint, Mapping):
+        raise RuntimeError("策略权重缺少检查点结构")
+    report = _checkpoint_training_report(checkpoint)
+    embedded = report is not None
+    if report is None:
+        report = _load_adjacent_training_report(checkpoint_path)
+    quality_error = validate_policy_training_report_for_runtime(report)
+    if not offline:
+        if quality_error is not None:
+            raise RuntimeError(quality_error)
+        if not report or report.get("hero") != "yao" or report.get("source") not in {"human", "rule"}:
+            raise RuntimeError("缺少可核对的英雄或训练来源报告")
+        from .candidates import verify_artifacts
+        from wzry_ai.config.model_manifest import digest
+
+        verify_artifacts(checkpoint_path, report, digest(checkpoint_path), embedded)
+        if (
+            report.get("eligible") is not True
+            or report["comparison"]["threshold"] != confidence_threshold
+        ):
+            raise RuntimeError("训练报告未通过允许参与决策的条件")
+    try:
+        input_dim = int(checkpoint["input_dim"])
+        actions = tuple(checkpoint.get("actions") or ())
+        schema = checkpoint.get("feature_schema") or {}
+        version = int(schema.get("version", 1))
+        state_dict = checkpoint["model_state"]
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+        raise RuntimeError("策略权重缺少有效的特征或模型结构") from exc
+    if (
+        version not in ((1, FEATURE_VERSION) if offline else (FEATURE_VERSION,))
+        or input_dim != FEATURE_DIM
+        or actions != ACTION_NAMES
+    ):
+        raise RuntimeError("策略特征版本、维度或动作次序不匹配")
+    for key, expected in feature_schema(version).items():
+        if key != "version" and tuple(schema.get(key, ())) != expected:
+            raise RuntimeError(f"策略特征次序不匹配 {key}")
     model = HumanPolicyNetwork(input_dim=input_dim, output_dim=len(actions))
-    model.load_state_dict(checkpoint["model_state"])
+    if not isinstance(state_dict, Mapping):
+        raise RuntimeError("策略权重缺少模型参数")
+    model.load_state_dict(state_dict)
+    if any(not torch.isfinite(p).all() for p in model.parameters()):
+        raise RuntimeError("策略权重包含非法数值")
     model.eval()
-    return HumanPolicyRuntime(
+    runtime = HumanPolicyRuntime(
         model=model,
         actions=actions,
         input_dim=input_dim,
         confidence_threshold=confidence_threshold,
+        feature_version=version,
     )
+    runtime.report = report or {}
+    runtime.embedded_report = embedded
+    return runtime
 
 
 def build_human_policy_model(input_dim: int, output_dim: int):
@@ -207,7 +254,7 @@ def HumanPolicyNetwork(input_dim: int, output_dim: int):
 
 def validate_policy_training_report_for_runtime(report: Any) -> str | None:
     if report is None:
-        return None
+        return "策略模型缺少训练报告"
     if not isinstance(report, Mapping):
         return "策略模型质量检查失败: 训练报告格式无效"
 
@@ -223,45 +270,28 @@ def validate_policy_training_report_for_runtime(report: Any) -> str | None:
         bad_coordinates = _safe_int(data_quality.get("coordinate_out_of_bounds_count"))
         coordinate_samples = _safe_int(data_quality.get("coordinate_sample_count"))
         if bad_coordinates:
-            return (
-                "策略模型质量检查失败: "
-                f"触摸坐标越界 {bad_coordinates}/{coordinate_samples}"
-            )
+            return f"策略模型质量检查失败: 触摸坐标越界 {bad_coordinates}/{coordinate_samples}"
 
     action_counts = _safe_action_counts(report.get("action_counts"))
     total_actions = sum(action_counts.values())
     if total_actions > 0:
         executable_count = sum(
-            count
-            for action, count in action_counts.items()
-            if action in RUNTIME_EXECUTABLE_ACTION_NAMES
+            count for action, count in action_counts.items() if action in RUNTIME_EXECUTABLE_ACTION_NAMES
         )
         executable_ratio = executable_count / total_actions
         if executable_ratio < MIN_RUNTIME_EXECUTABLE_ACTION_RATIO:
-            return (
-                "策略模型质量检查失败: "
-                f"运行时可执行动作样本过少 {executable_count}/{total_actions}"
-            )
+            return f"策略模型质量检查失败: 运行时可执行动作样本过少 {executable_count}/{total_actions}"
 
         no_op_count = action_counts.get("no_op", 0)
         no_op_ratio = no_op_count / total_actions
         if no_op_ratio > MAX_NO_OP_ACTION_RATIO:
-            return (
-                "策略模型质量检查失败: "
-                f"no_op 占比过高 {no_op_count}/{total_actions}"
-            )
+            return f"策略模型质量检查失败: no_op 占比过高 {no_op_count}/{total_actions}"
 
     validation = report.get("validation")
     if isinstance(validation, Mapping) and validation.get("enabled"):
         macro_recall = _validation_macro_recall(validation.get("confusion_matrix"))
-        if (
-            macro_recall is not None
-            and macro_recall < MIN_VALIDATION_MACRO_RECALL
-        ):
-            return (
-                "策略模型质量检查失败: "
-                f"验证宏召回率过低 {macro_recall * 100:.2f}%"
-            )
+        if macro_recall is not None and macro_recall < MIN_VALIDATION_MACRO_RECALL:
+            return f"策略模型质量检查失败: 验证宏召回率过低 {macro_recall * 100:.2f}%"
     return None
 
 
@@ -315,18 +345,33 @@ def _validation_macro_recall(confusion_matrix: Any) -> float | None:
 def _safe_int(value: Any) -> int:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
-def extract_features(state: dict[str, Any]) -> list[float]:
+def feature_schema(version: int = FEATURE_VERSION) -> dict:
+    if version not in (1, FEATURE_VERSION):
+        raise ValueError(f"未知特征版本 {version}")
+    return {
+        "version": version,
+        "yao_states": YAO_STATES,
+        "battle_states": BATTLE_STATES if version == FEATURE_VERSION else LEGACY_BATTLE_STATES,
+        "skill_policies": SKILL_POLICIES,
+        "cooldown_keys": COOLDOWN_KEYS,
+        "range_keys": RANGE_KEYS,
+    }
+
+
+def extract_features(state: Any, *, version: int = FEATURE_VERSION) -> list[float]:
+    state = _serialize(state)
+    schema = feature_schema(version)
     teammates = _target_list(state.get("teammates"))
     enemies = _target_list(state.get("enemies"))
     cooldowns = _mapping(state.get("cooldowns"))
 
     features: list[float] = []
     features.extend(_one_hot(str(state.get("yao_state", "unknown")), YAO_STATES))
-    features.extend(_one_hot(str(state.get("battle_state", "follow")), BATTLE_STATES))
+    features.extend(_one_hot(str(state.get("battle_state", "follow")), schema["battle_states"]))
     features.extend(_one_hot(str(state.get("skill_policy", "aggressive")), SKILL_POLICIES))
     features.append(_scale_health(state.get("self_health")))
     features.append(_bool(state.get("is_moving")))
@@ -365,9 +410,9 @@ def _serialize(value: Any) -> Any:
 
 
 def _target_list(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
+    if not isinstance(value, (list, tuple)):
         return []
-    return [item for item in value if isinstance(item, dict)]
+    return [_serialize(item) for item in value if is_dataclass(item) or isinstance(item, dict)]
 
 
 def _mapping(value: Any) -> dict[str, Any]:
@@ -386,7 +431,7 @@ def _bool(value: Any) -> float:
 def _scale_health(value: Any) -> float:
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
     return max(0.0, min(1.0, parsed / 100.0))
 
@@ -394,6 +439,6 @@ def _scale_health(value: Any) -> float:
 def _scale_distance(value: Any) -> float:
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
     return max(0.0, min(1.0, parsed / 1500.0))

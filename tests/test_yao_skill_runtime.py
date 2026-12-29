@@ -3,6 +3,19 @@
 from __future__ import annotations
 
 import time
+import pytest
+from wzry_ai.control.permissions import Gate, RunOptions
+
+
+@pytest.fixture(autouse=True)
+def skill_scope(request):
+    # Tests inject a recording tap. Only the explicit positive scenarios authorize it.
+    if request.node.name == "test_yao_runtime_control_disabled_records_human_demo_without_tapping":
+        yield
+        return
+    scope = "maintenance" if request.node.name.startswith("test_yao_maintenance") else "battle"
+    with Gate(RunOptions("execute", "serial", frozenset({scope}))).authorize(scope):
+        yield
 
 
 def test_yao_maintenance_handles_minimap_only_health_info(monkeypatch):
@@ -15,10 +28,10 @@ def test_yao_maintenance_handles_minimap_only_health_info(monkeypatch):
         "tap",
         lambda key, times=1, interval=None: taps.append(key),
     )
-    monkeypatch.setattr(yao_skill_logic_v2, "get_frame", lambda timeout=0.02: None)
 
     skill_logic = yao_skill_logic_v2.YaoSkillLogic()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": None,
         "team_health": [],
@@ -52,10 +65,10 @@ def test_yao_maintenance_adds_gap_between_level_taps(monkeypatch):
         "sleep",
         lambda value: events.append(("sleep", value)),
     )
-    monkeypatch.setattr(yao_skill_logic_v2, "get_frame", lambda timeout=0.02: None)
 
     skill_logic = yao_skill_logic_v2.YaoSkillLogic()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": None,
         "team_health": [],
@@ -90,10 +103,10 @@ def test_yao_maintenance_can_opt_in_to_level_second_skill(monkeypatch):
         "sleep",
         lambda value: events.append(("sleep", value)),
     )
-    monkeypatch.setattr(yao_skill_logic_v2, "get_frame", lambda timeout=0.02: None)
 
     skill_logic = yao_skill_logic_v2.YaoSkillLogic()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": None,
         "team_health": [],
@@ -124,7 +137,6 @@ def _prepare_skill_logic(monkeypatch):
         "tap",
         lambda key, times=1, interval=None: taps.append(key),
     )
-    monkeypatch.setattr(yao_skill_logic_v2, "get_frame", lambda timeout=0.02: None)
 
     skill_logic = yao_skill_logic_v2.YaoSkillLogic()
     now = time.time()
@@ -139,6 +151,7 @@ def _prepare_skill_logic(monkeypatch):
 def test_yao_runtime_attached_without_enemy_holds_attachment(monkeypatch):
     skill_logic, taps = _prepare_skill_logic(monkeypatch)
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": (900, 400),
         "team_health": [{"health": 95, "pos": (930, 410)}],
@@ -155,6 +168,7 @@ def test_yao_runtime_attached_without_enemy_holds_attachment(monkeypatch):
 def test_yao_runtime_attached_enemy_casts_only_first_skill(monkeypatch):
     skill_logic, taps = _prepare_skill_logic(monkeypatch)
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": (900, 400),
         "team_health": [],
@@ -171,6 +185,7 @@ def test_yao_runtime_attached_enemy_casts_only_first_skill(monkeypatch):
 def test_yao_runtime_normal_teammate_in_range_casts_ult(monkeypatch):
     skill_logic, taps = _prepare_skill_logic(monkeypatch)
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": 88,
         "self_pos": (900, 400),
         "team_health": [{"health": 74, "pos": (930, 405)}],
@@ -190,6 +205,7 @@ def test_yao_runtime_raw_self_health_prevents_first_frame_attached_misread(monke
     skill_logic, _ = _prepare_skill_logic(monkeypatch)
     skill_logic._filter_self_health = lambda raw, current, raw_pos=None: None
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": 100,
         "self_pos": (900, 400),
         "team_health": [{"health": 80, "pos": (930, 405)}],
@@ -206,6 +222,7 @@ def test_yao_runtime_raw_self_health_prevents_first_frame_attached_misread(monke
 def test_yao_runtime_uses_active_item_for_low_health_teammate(monkeypatch):
     skill_logic, taps = _prepare_skill_logic(monkeypatch)
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": 88,
         "self_pos": (900, 400),
         "team_health": [{"health": 42, "pos": (930, 405)}],
@@ -222,6 +239,7 @@ def test_yao_runtime_uses_active_item_for_low_health_teammate(monkeypatch):
 def test_yao_runtime_recovers_when_low_and_safe(monkeypatch):
     skill_logic, taps = _prepare_skill_logic(monkeypatch)
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": 55,
         "self_pos": (900, 400),
         "team_health": [],
@@ -250,6 +268,7 @@ def test_yao_runtime_records_latest_human_demo_action(monkeypatch):
 
     skill_logic.human_demo_runtime = FakeHumanDemoRuntime()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": (900, 400),
         "team_health": [{"health": 95, "pos": (930, 410)}],
@@ -279,6 +298,7 @@ def test_yao_runtime_uses_enabled_human_policy_prediction(monkeypatch):
 
     skill_logic.human_policy_runtime = FakeHumanPolicyRuntime()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": (900, 400),
         "team_health": [],
@@ -305,6 +325,7 @@ def test_yao_runtime_ignores_low_confidence_human_policy_prediction(monkeypatch)
 
     skill_logic.human_policy_runtime = FakeHumanPolicyRuntime()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": (900, 400),
         "team_health": [],
@@ -318,7 +339,7 @@ def test_yao_runtime_ignores_low_confidence_human_policy_prediction(monkeypatch)
     assert taps == []
 
 
-def test_yao_runtime_executes_human_policy_level_1_prediction(monkeypatch):
+def test_yao_runtime_rejects_human_policy_level_1_prediction(monkeypatch):
     from wzry_ai.learning.human_policy import HumanPolicyPrediction
 
     skill_logic, taps = _prepare_skill_logic(monkeypatch)
@@ -331,6 +352,7 @@ def test_yao_runtime_executes_human_policy_level_1_prediction(monkeypatch):
 
     skill_logic.human_policy_runtime = FakeHumanPolicyRuntime()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": (900, 400),
         "team_health": [{"health": 95, "pos": (930, 410)}],
@@ -341,7 +363,7 @@ def test_yao_runtime_executes_human_policy_level_1_prediction(monkeypatch):
 
     skill_logic.check_and_use_skills()
 
-    assert taps == ["1"]
+    assert "1" not in taps
 
 
 def test_yao_runtime_allows_policy_to_hold_attachment(monkeypatch):
@@ -357,6 +379,7 @@ def test_yao_runtime_allows_policy_to_hold_attachment(monkeypatch):
 
     skill_logic.human_policy_runtime = FakeHumanPolicyRuntime()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": (900, 400),
         "team_health": [],
@@ -383,6 +406,7 @@ def test_yao_runtime_policy_cannot_suppress_protected_item_action(monkeypatch):
 
     skill_logic.human_policy_runtime = FakeHumanPolicyRuntime()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": 88,
         "self_pos": (900, 400),
         "team_health": [{"health": 42, "pos": (930, 405)}],
@@ -415,6 +439,7 @@ def test_yao_runtime_records_model_action_source(monkeypatch):
     skill_logic.human_policy_runtime = FakeHumanPolicyRuntime()
     skill_logic.decision_recorder = FakeDecisionRecorder()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": (900, 400),
         "team_health": [],
@@ -452,6 +477,7 @@ def test_yao_runtime_control_disabled_records_human_demo_without_tapping(monkeyp
     skill_logic.human_demo_runtime = FakeHumanDemoRuntime()
     skill_logic.decision_recorder = FakeDecisionRecorder()
     skill_logic.health_info = {
+        "game_detected": True,
         "self_health": None,
         "self_pos": (900, 400),
         "team_health": [],

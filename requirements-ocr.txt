@@ -1,0 +1,3 @@
+# Optional legacy OCR tools only. Prefer a dedicated environment.
+paddleocr>=3.0.0
+easyocr

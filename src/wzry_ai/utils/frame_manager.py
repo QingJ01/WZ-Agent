@@ -1,3 +1,4 @@
+from __future__ import annotations
 """
 帧管理器模块 - 优化scrcpy截图性能，支持单一长连接和帧缓存
 
@@ -8,14 +9,8 @@
 - 提供性能统计功能
 """
 
-# 导入日志模块，用于记录程序运行信息
-import logging
-
 # 导入操作系统模块，用于环境变量设置
 import os
-
-# 导入系统模块，用于标准错误流控制
-import sys
 
 # 导入线程模块，用于多线程处理
 import threading
@@ -27,77 +22,13 @@ import time
 from dataclasses import dataclass
 
 # 从类型提示模块导入类型定义
-from typing import Callable, Dict, Optional
+from typing import TYPE_CHECKING, Dict, Optional
 
-# 设置环境变量禁用scrcpy的H.264解码警告
-# 设置AV_LOG_FORCE_NOCOLOR为1，禁用日志颜色输出
-os.environ["AV_LOG_FORCE_NOCOLOR"] = "1"
-# 设置LIBAV_LOG_LEVEL为error，只显示错误级别日志
-os.environ["LIBAV_LOG_LEVEL"] = "error"
+if TYPE_CHECKING:
+    import scrcpy
 
-# 设置scrcpy库的日志级别为CRITICAL（最高级别），屏蔽其冗余日志输出
-logging.getLogger("scrcpy").setLevel(logging.CRITICAL)
-
-
-# 定义虚拟标准错误流类，用于过滤解码错误输出
-class DummyStderr:
-    """
-    虚拟标准错误流类 - 过滤H.264解码错误输出
-
-    功能说明：
-    - 拦截并过滤scrcpy传输过程中产生的H.264解码错误信息
-    - 只输出不包含过滤关键词的消息
-    """
-
-    # 定义需要过滤的关键词列表
-    FILTER_KEYWORDS = [
-        "sps_id",
-        "out of range",
-        "non-existing PPS",  # 参数集相关错误
-        "no frame",
-        "decode_slice_header",
-        "referenced",  # 帧解码相关错误
-        "PPS",
-        "SPS",
-        "NAL",
-        "colocated",  # 其他技术关键词
-    ]
-
-    def write(self, msg: str) -> None:
-        # 检查消息是否不包含任何过滤关键词
-        if not any(kw in msg for kw in self.FILTER_KEYWORDS):
-            # 如果不包含，写入原始标准错误流
-            if sys.__stderr__ is not None:
-                sys.__stderr__.write(msg)
-
-    def flush(self) -> None:
-        # 空实现，不需要实际刷新
-        pass
-
-
-# 检查环境变量中是否未设置DEBUG模式
-if not os.environ.get("DEBUG"):
-    # 将标准错误流替换为虚拟错误流，过滤解码错误
-    sys.stderr = DummyStderr()
-
-# 导入NumPy库，用于数组和矩阵运算
 import numpy as np
-
-# 从adbutils库导入adb对象，用于ADB设备操作
-from adbutils import adb
-
-# 从本地日志工具模块导入获取日志记录器函数
 from wzry_ai.utils.logging_utils import get_logger
-
-# 从ScrcpyTool模块导入ScrcpyTool类
-# ScrcpyTool中已集成scrcpy补丁，导入时会自动应用多线程解码优化
-from wzry_ai.device.ScrcpyTool import ScrcpyTool
-
-# 导入OpenCV库，用于图像处理
-import cv2
-
-# 导入scrcpy库，用于安卓屏幕镜像
-import scrcpy
 
 # 获取当前模块的日志记录器对象
 logger = get_logger(__name__)
@@ -463,17 +394,10 @@ class FrameManager:
         异常说明：
         - 如果没有可用设备，抛出RuntimeError异常
         """
-        # 获取ADB设备列表
-        devices = adb.device_list()
-        # 检查是否有可用设备
-        if not devices:
-            # 没有可用设备，抛出异常
-            raise RuntimeError("没有可用的ADB设备")
-        # 返回第一个设备的序列号
-        serial = devices[0].serial
-        if serial is None:
-            raise RuntimeError("默认ADB设备缺少序列号")
-        return serial
+        configured = os.environ.get("WZRY_ADB_DEVICE", "").strip()
+        if not configured:
+            raise RuntimeError("不允许隐式选择第一台设备，请指定 WZRY_ADB_DEVICE")
+        return configured
 
     def __init__(self, device_serial: str):
         """
@@ -543,6 +467,8 @@ class FrameManager:
 
         try:
             # 连接ADB设备
+            from adbutils import adb
+            import scrcpy
             self._device = adb.device(self.device_serial)
 
             # 创建scrcpy客户端

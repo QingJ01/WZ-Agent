@@ -54,9 +54,9 @@ HERO_NAME_MAP = {
     "马超": "machao",
     "狂铁": "kuangtie",
     "李信": "lixin",
-    "曜": "yao",
-    "云中君": "yunzhongjun",
     "东方曜": "dongfangyao",
+    "曜": "dongfangyao",
+    "云中君": "yunzhongjun",
     "司空震": "sikongzhen",
     "夏洛特": "xialuote",
     "澜": "lan",
@@ -80,7 +80,7 @@ HERO_NAME_MAP = {
     "王昭君": "wangzhaojun",
     "安琪拉": "anqila",
     "姜子牙": "jiangziya",
-    "周瑜": "zhouyu",
+    "周瑜": "zhouyv",
     "芈月": "miyue",
     "武则天": "wuzetian",
     "貂蝉": "diaochan",
@@ -140,64 +140,18 @@ HERO_NAME_MAP = {
     "镜": "jing",
     "暃": "fei",
     "云缨": "yunying",
-    "曜": "yao",
-    "孙悟空": "sunwukong",
-    "刘备": "liubei",
-    "雅典娜": "yadianna",
-    "盘古": "pangu",
-    "典韦": "dianwei",
-    "云中君": "yunzhongjun",
-    "赵云": "zhaoyun",
-    "阿古朵": "aguduo",
-    "哪吒": "nezha",
-    "曹操": "caocao",
-    "马超": "machao",
-    "司空震": "sikongzhen",
-    "大司命": "dasiming",
-    "影": "ying",
-    "赵怀真": "zhaohuaizhen",
-    "猪八戒": "zhubajie",
-    "元流之子(坦)": "yuanliuzhizi_tank",
-    "梦奇": "mengqi",
-    "夏侯惇": "xiahoudun",
-    "李元芳": "liyuanfang",
-    "橘右京": "jvyoujing",
     # 游走英雄
     "孙膑": "sunbin",
     "蔡文姬": "caiwenji",
     "太乙真人": "taiyizhenren",
     "鬼谷子": "guiguzi",
-    "牛魔": "niumo",
-    "庄周": "zhuangzhou",
     "明世隐": "mingshiyin",
     "瑶": "yao",
     "钟馗": "zhongkui",
-    "桑启": "sangqi",
     "少司缘": "shaosiyuan",
     "空空儿": "kongkonger",
     "大禹": "dayu",
-    "刘禅": "liushan",
-    "张飞": "zhangfei",
-    "大乔": "daqiao",
-    "朵莉亚": "duoliya",
-    "鲁班大师": "lubandashi",
-    "廉颇": "lianpo",
-    "东皇太一": "donghuangtaiyi",
-    "苏烈": "sulie",
-    "盾山": "dunshan",
-    "刘邦": "liubang",
-    "项羽": "xiangyu",
-    "甄姬": "zhenji",
-    "姜子牙": "jiangziya",
-    "牛魔": "niumo",
-    "王昭君": "wangzhaojun",
-    "夏侯惇": "xiahoudun",
-    "墨子": "mozi",
-    "米莱狄": "milaidi",
-    "弈星": "yixing",
-    "张良": "zhangliang",
     # 元流之子系列 - name_with_chinese.txt 中的格式
-    "元流之子(坦)": "yuanliuzhizi_tank",
     "元流之子(法)": "yuanliuzhizi_magic",
     "元流之子(射)": "yuanliuzhizi_archer",
     "元流之子(辅)": "yuanliuzhizi_support",
@@ -244,15 +198,13 @@ def convert_priority_heroes(hero_list: list, suffix: str = "_blue") -> list:
     return result  # 返回转换后的列表
 
 
-# ========== 创建反向映射（拼音_blue -> 中文） ==========
-# PINYIN_TO_CHINESE字典将带_blue后缀的拼音映射回中文名
-# 使用字典推导式从HERO_NAME_MAP生成
-PINYIN_TO_CHINESE = {v + "_blue": k for k, v in HERO_NAME_MAP.items()}
-
-# ========== 创建基础拼音到中文的映射（处理后缀） ==========
-# PINYIN_BASE_TO_CHINESE字典存储基础拼音到中文的映射
-# 用于处理带各种后缀（_blue, _green, _red等）的拼音名
-PINYIN_BASE_TO_CHINESE = {v: k for k, v in HERO_NAME_MAP.items()}
+# 正式名称排在兼容别名前，反向显示不得被旧拼写（如“赢政”）覆盖。
+PINYIN_BASE_TO_CHINESE: dict[str, str] = {}
+for _display, _key in HERO_NAME_MAP.items():
+    PINYIN_BASE_TO_CHINESE.setdefault(_key, _display)
+# 旧素材仍能按原拼写读取，输出以 387 类标签表为准。
+PINYIN_BASE_TO_CHINESE["zhouyu"] = "周瑜"
+PINYIN_TO_CHINESE = {k + "_blue": name for k, name in PINYIN_BASE_TO_CHINESE.items()}
 
 
 def get_hero_chinese(pinyin_name: str) -> str:
@@ -269,6 +221,8 @@ def get_hero_chinese(pinyin_name: str) -> str:
     返回值说明：
         str: 英雄中文名，如果找不到映射则返回原拼音名
     """
+    if pinyin_name in PINYIN_BASE_TO_CHINESE:
+        return PINYIN_BASE_TO_CHINESE[pinyin_name]
     # 首先尝试直接匹配带后缀的完整名称
     if pinyin_name in PINYIN_TO_CHINESE:
         return PINYIN_TO_CHINESE[pinyin_name]  # 返回对应中文名

@@ -64,9 +64,7 @@ def generate_binary_grid(image_path: str, grid_size: int = 210) -> np.ndarray:
     return binary
 
 
-def generate_inflated_map(
-    binary_grid: np.ndarray, inflation_radius: int = 4
-) -> np.ndarray:
+def generate_inflated_map(binary_grid: np.ndarray, inflation_radius: int = 4) -> np.ndarray:
     """
     膨胀障碍图 - 按英雄半径+安全边距膨胀障碍物。
 
@@ -108,74 +106,34 @@ def _zhang_suen_thinning(binary_mask: np.ndarray) -> np.ndarray:
     输出：细化后的骨架，前景=1，背景=0
     """
     skeleton = binary_mask.copy()
-    rows, cols = skeleton.shape
-
-    def _neighbors(img, r, c):
-        """按 Zhang-Suen 顺序返回 8 邻域: P2,P3,...,P9"""
-        return [
-            img[r - 1, c],
-            img[r - 1, c + 1],
-            img[r, c + 1],
-            img[r + 1, c + 1],
-            img[r + 1, c],
-            img[r + 1, c - 1],
-            img[r, c - 1],
-            img[r - 1, c - 1],
-        ]
-
-    def _transitions(neighbors):
-        """计算 0→1 跳变次数"""
-        n = neighbors + [neighbors[0]]
-        return sum(1 for i in range(len(neighbors)) if n[i] == 0 and n[i + 1] == 1)
-
-    changed = True
-    while changed:
+    p = skeleton[1:-1, 1:-1]
+    # Neighbour slices remain views, so each half-iteration sees the last deletion.
+    ring = [
+        skeleton[:-2, 1:-1],
+        skeleton[:-2, 2:],
+        skeleton[1:-1, 2:],
+        skeleton[2:, 2:],
+        skeleton[2:, 1:-1],
+        skeleton[2:, :-2],
+        skeleton[1:-1, :-2],
+        skeleton[:-2, :-2],
+    ]
+    n, e, s, w = ring[::2]
+    while True:
         changed = False
         for step in (1, 2):
-            markers = []
-            for r in range(1, rows - 1):
-                for c in range(1, cols - 1):
-                    if skeleton[r, c] != 1:
-                        continue
-                    nb = _neighbors(skeleton, r, c)
-                    s = sum(nb)
-                    t = _transitions(nb)
-                    if s < 2 or s > 6:
-                        continue
-                    if t != 1:
-                        continue
-                    if step == 1:
-                        if nb[0] * nb[2] * nb[4] != 0:
-                            continue
-                        if nb[2] * nb[4] * nb[6] != 0:
-                            continue
-                    else:
-                        if nb[0] * nb[2] * nb[6] != 0:
-                            continue
-                        if nb[0] * nb[4] * nb[6] != 0:
-                            continue
-                    markers.append((r, c))
-            for r, c in markers:
-                skeleton[r, c] = 0
+            degree = sum(ring)
+            transitions = sum((a < b).astype(np.uint8) for a, b in zip(ring, ring[1:] + ring[:1]))
+            connected = (n * e * s | e * s * w) if step == 1 else (n * e * w | n * s * w)
+            erase = (p == 1) & (degree >= 2) & (degree <= 6) & (transitions == 1) & (connected == 0)
+            if erase.any():
+                p[erase] = 0
                 changed = True
-
-    return skeleton
-
-
-def _thin_skeleton(binary_mask: np.ndarray) -> np.ndarray:
-    """提取骨架，优先用 cv2.ximgproc，回退到 Zhang-Suen。"""
-    ximgproc = getattr(cv2, "ximgproc", None)
-    if ximgproc is not None:
-        thinning = getattr(ximgproc, "thinning", None)
-        thinning_type = getattr(ximgproc, "THINNING_ZHANGSUEN", None)
-        if thinning is not None and thinning_type is not None:
-            return thinning(binary_mask * 255, thinningType=thinning_type) // 255
-    return _zhang_suen_thinning(binary_mask)
+        if not changed:
+            return skeleton
 
 
-def generate_skeleton_graph(
-    clearance_map: np.ndarray, min_clearance: float = 3.0
-) -> dict:
+def generate_skeleton_graph(clearance_map: np.ndarray, min_clearance: float = 3.0) -> dict:
     """
     从 clearance map 提取骨架走廊图。
 
@@ -198,7 +156,7 @@ def generate_skeleton_graph(
         wide_area = (clearance_map >= 1.5).astype(np.uint8)
 
     # 形态学细化提取骨架
-    skeleton = _thin_skeleton(wide_area)
+    skeleton = _zhang_suen_thinning(wide_area)
     rows, cols = skeleton.shape
 
     # 识别节点：交叉点（>=3 骨架邻居）和端点（==1 骨架邻居）
@@ -252,9 +210,7 @@ def generate_skeleton_graph(
                 end_idx = node_map[(nr, nc)]
                 edge_key = (min(start_idx, end_idx), max(start_idx, end_idx))
                 if edge_key not in edge_set:
-                    cost = sqrt(
-                        (sx - nodes[end_idx][0]) ** 2 + (sy - nodes[end_idx][1]) ** 2
-                    )
+                    cost = sqrt((sx - nodes[end_idx][0]) ** 2 + (sy - nodes[end_idx][1]) ** 2)
                     edges.append((start_idx, end_idx, cost))
                     edge_set.add(edge_key)
                 continue
@@ -312,7 +268,7 @@ def generate_skeleton_graph(
 class MapLayers:
     """
     单例，首次访问时从 data/ 加载所有预处理地图层。
-    如果 .npy 文件不存在，回退到 map_grid.txt 并实时生成其余层。
+    只加载经过校验的内置层。旧文本与当前地图不等价。
     """
 
     _instance = None
@@ -331,78 +287,15 @@ class MapLayers:
     @classmethod
     def get(cls) -> "MapLayers":
         if cls._instance is None:
-            cls._instance = cls()
-            cls._instance._load()
+            layers = cls()
+            layers._load()
+            cls._instance = layers
         return cls._instance
 
     def _load(self):
-        """从 data/ 加载预处理层，缺失时回退生成。"""
-        from wzry_ai.utils.resource_resolver import resolve_data_path
-        from wzry_ai.config.base import GRID_SIZE
+        from wzry_ai.resources.maps import load_builtin
 
-        data_dir = os.path.dirname(str(resolve_data_path("map_grid.txt")))
-
-        binary_path = os.path.join(data_dir, "map_binary_grid.npy")
-        inflated_path = os.path.join(data_dir, "map_inflated.npy")
-        clearance_path = os.path.join(data_dir, "map_clearance.npy")
-        skeleton_path = os.path.join(data_dir, "map_skeleton_graph.npz")
-
-        # 尝试加载预处理文件
-        if os.path.exists(binary_path):
-            self.binary_grid = np.load(binary_path)
-            logger.info("已加载 map_binary_grid.npy")
-        else:
-            # 回退：从 map_grid.txt 加载
-            grid_path = str(resolve_data_path("map_grid.txt"))
-            if os.path.exists(grid_path):
-                self.binary_grid = np.loadtxt(grid_path, dtype=np.uint8)
-                logger.info("从 map_grid.txt 回退加载二值网格")
-            else:
-                self.binary_grid = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.uint8)
-                logger.warning("无地图数据，使用空白网格")
-
-        binary_grid = self.binary_grid
-        if binary_grid is None:
-            raise RuntimeError("二值网格加载失败")
-
-        # 膨胀图
-        if os.path.exists(inflated_path):
-            self.inflated_map = np.load(inflated_path)
-        else:
-            from wzry_ai.config.base import HERO_INFLATION_RADIUS
-
-            self.inflated_map = generate_inflated_map(
-                binary_grid, HERO_INFLATION_RADIUS
-            )
-            logger.info("实时生成膨胀障碍图")
-
-        # 距离场
-        if os.path.exists(clearance_path):
-            self.clearance_map = np.load(clearance_path)
-        else:
-            self.clearance_map = generate_clearance_map(binary_grid)
-            logger.info("实时生成距离场")
-
-        clearance_map = self.clearance_map
-        if clearance_map is None:
-            raise RuntimeError("距离场加载失败")
-
-        # 骨架图
-        if os.path.exists(skeleton_path):
-            data = np.load(skeleton_path, allow_pickle=True)
-            self.skeleton_mask = data["skeleton_mask"]
-            self.skeleton_nodes = data["nodes"].tolist()
-            self.skeleton_edges = data["edges"].tolist()
-            self.skeleton_adjacency = data["adjacency"].item()
-        else:
-            from wzry_ai.config.base import SKELETON_MIN_CLEARANCE
-
-            result = generate_skeleton_graph(clearance_map, SKELETON_MIN_CLEARANCE)
-            self.skeleton_mask = result["skeleton_mask"]
-            self.skeleton_nodes = result["nodes"]
-            self.skeleton_edges = result["edges"]
-            self.skeleton_adjacency = result["adjacency"]
-            logger.info("实时生成骨架走廊图")
+        load_builtin(self)
 
     def _require_navigation_maps(self) -> tuple[np.ndarray, np.ndarray]:
         """返回已加载的膨胀图和距离场。"""
@@ -473,42 +366,14 @@ def preprocess_and_save(
 
     logger.info(f"开始地图预处理: {image_path} (膨胀半径={inflation_radius})")
 
-    # 1. 二值占据图
+    # New maps use a dedicated directory to preserve the reviewed builtin set.
+    from pathlib import Path
+    from wzry_ai.resources.maps import build_map
+
     binary = generate_binary_grid(image_path, grid_size)
-    np.save(os.path.join(data_dir, "map_binary_grid.npy"), binary)
-    logger.info(f"  二值图: 障碍率 {np.mean(binary) * 100:.1f}%")
-
-    # 对比现有 map_grid.txt
-    old_grid_path = os.path.join(data_dir, "map_grid.txt")
-    if os.path.exists(old_grid_path):
-        old_grid = np.loadtxt(old_grid_path, dtype=np.uint8)
-        if old_grid.shape == binary.shape:
-            match = np.sum(old_grid == binary)
-            total = binary.size
-            iou = match / total
-            logger.info(f"  与 map_grid.txt 一致率: {iou * 100:.1f}%")
-
-    # 2. 膨胀障碍图
-    inflated = generate_inflated_map(binary, inflation_radius)
-    np.save(os.path.join(data_dir, "map_inflated.npy"), inflated)
-    logger.info(f"  膨胀图: 障碍率 {np.mean(inflated) * 100:.1f}%")
-
-    # 3. 距离场
-    clearance = generate_clearance_map(binary)
-    np.save(os.path.join(data_dir, "map_clearance.npy"), clearance)
-    logger.info(f"  距离场: 最大clearance {np.max(clearance):.1f}")
-
-    # 4. 骨架走廊图
-    skel = generate_skeleton_graph(clearance, min_clearance)
-    np.savez(
-        os.path.join(data_dir, "map_skeleton_graph.npz"),
-        skeleton_mask=skel["skeleton_mask"],
-        nodes=np.array(skel["nodes"], dtype=object),
-        edges=np.array(skel["edges"], dtype=object),
-        adjacency=skel["adjacency"],
+    return build_map(
+        binary, Path(data_dir) / "generated-map", radius=inflation_radius, clearance=min_clearance
     )
-
-    logger.info("地图预处理完成，文件已保存到 data/")
 
 
 if __name__ == "__main__":

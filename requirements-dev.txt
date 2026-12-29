@@ -1,5 +1,4 @@
-# Developer/test dependencies.
 -r requirements.txt
-
-pytest
+-r requirements-test.txt
+ruff
 pyright

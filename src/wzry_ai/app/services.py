@@ -13,12 +13,19 @@ from dataclasses import dataclass
 from queue import Queue
 from typing import Optional
 
+from wzry_ai.control.permissions import Gate, RunOptions, permitted
+from wzry_ai.runtime.frame_hub import FrameHub
 from wzry_ai.utils.logging_utils import get_logger
-from wzry_ai.device.emulator_manager import init_emulator
-from wzry_ai.game_manager import ClickExecutor, GameStateDetector, TemplateMatcher
 from wzry_ai.utils.thread_supervisor import ThreadSupervisor
 
 logger = get_logger(__name__)
+
+
+def init_emulator(**kwargs):
+    from wzry_ai.device.emulator_manager import init_emulator as initialize
+
+    return initialize(**kwargs)
+
 
 _FRAME_SOURCE_ALIASES = {
     "scrcpy_only": "scrcpy",
@@ -42,11 +49,7 @@ def _resolve_frame_source_mode(value: str | None = None) -> str:
 
 
 def _resolve_scrcpy_first_frame_timeout(value: str | None = None) -> float:
-    raw_value = (
-        value
-        if value is not None
-        else os.environ.get("WZRY_SCRCPY_FIRST_FRAME_TIMEOUT", "10.0")
-    )
+    raw_value = value if value is not None else os.environ.get("WZRY_SCRCPY_FIRST_FRAME_TIMEOUT", "10.0")
     try:
         timeout = float(str(raw_value).strip())
     except ValueError:
@@ -70,8 +73,20 @@ class AndroidDeviceConfig:
 class GameServices:
     """管理所有游戏服务的生命周期"""
 
-    def __init__(self, adb_device: Optional[str] = None):
-        self.adb_device = adb_device
+    def __init__(self, adb_device: Optional[str] = None, *, options: RunOptions | None = None):
+        options = options or RunOptions.from_env(device=adb_device)
+        if options.mode == "replay":
+            raise ValueError("录像不应初始化设备服务")
+        self.gate = Gate(options)
+        if adb_device and options.device and adb_device != options.device:
+            raise ValueError("会话设备和授权设备不一致")
+        self.adb_device = options.device or adb_device
+        self.hub = FrameHub(self.adb_device or "unbound")
+        self.source = ""
+        self._stream_thread: threading.Thread | None = None
+        self._stream_error: Exception | None = None
+        self._closed = False
+        self._windows_open = False
         self.emulator_config = None
         self.scrcpy_tool = None
         self.frame_container = [None]
@@ -99,39 +114,18 @@ class GameServices:
         self.current_hero_name = None
 
     def initialize(self) -> bool:
-        """初始化所有服务"""
+        """Acquire just the selected frame source. No implicit combat or skill workers."""
+        if self.source or self._closed:
+            raise RuntimeError("此会话已启动或已关闭")
         try:
-            # 初始化模拟器
-            if not self._init_emulator():
-                return False
-
-            # 创建调试窗口
-            self._create_debug_windows()
-
-            # 初始化状态检测系统
-            self._init_state_detection()
-
-            # 初始化scrcpy连接
+            if not self.adb_device or not self._init_emulator():
+                raise RuntimeError("设备初始化失败")
+            self.hub = FrameHub(self.adb_device)
             self._init_scrcpy()
-
-            # 启动战斗系统线程
-            if not self._start_battle_system():
-                logger.error("战斗系统启动失败")
-                return False
-
-            # 启动技能系统线程
-            if not self._start_skill_system():
-                logger.error("技能系统启动失败")
-                return False
-
-            # 设置线程监督
-            self._setup_thread_supervision()
-
-            logger.info("✓ 所有服务初始化完成")
             return True
-
-        except Exception as e:
-            logger.error(f"初始化失败: {e}", exc_info=True)
+        except Exception as exc:
+            logger.error("启动帧源失败 %s", exc)
+            self.cleanup()
             return False
 
     def _init_emulator(self) -> bool:
@@ -142,7 +136,9 @@ class GameServices:
 
             from wzry_ai.config import ADB_PATH
 
-            self.emulator_config = init_emulator(adb_path=ADB_PATH)
+            self.emulator_config = init_emulator(adb_path=ADB_PATH, serial=self.adb_device)
+            if self.adb_device and self.adb_device != self.emulator_config.serial:
+                raise RuntimeError("MuMu 窗口与指定 ADB 设备不符")
             self.adb_device = self.emulator_config.serial
             logger.info(f"模拟器窗口: {self.emulator_config.window_title}")
             logger.info(f"ADB设备: {self.adb_device}")
@@ -157,9 +153,9 @@ class GameServices:
 
     def _init_android_device(self) -> bool:
         """初始化已通过ADB连接的Android设备。"""
-        from wzry_ai.config import ADB_DEVICE_SERIAL, DEFAULT_REGIONS
+        from wzry_ai.config import DEFAULT_REGIONS
 
-        serial = self.adb_device or ADB_DEVICE_SERIAL
+        serial = self.adb_device
         if not serial:
             logger.error("未指定Android设备序列号")
             return False
@@ -168,7 +164,8 @@ class GameServices:
             DEFAULT_REGIONS["full"]["width"],
             DEFAULT_REGIONS["full"]["height"],
         )
-        self._prepare_android_device(serial)
+        with self.gate.authorize("prepare"):
+            self._prepare_android_device(serial)
         client_size = self._query_android_device_size(serial) or fallback_size
 
         self.adb_device = serial
@@ -237,15 +234,17 @@ class GameServices:
             logger.warning(f"读取Android设备屏幕尺寸失败: {stderr}")
             return None
 
-        match = re.search(r"(?:Physical|Override) size:\s*(\d+)x(\d+)", result.stdout)
-        if match is None:
+        matches = re.findall(r"(?:Physical|Override) size:\s*(\d+)x(\d+)", result.stdout)
+        if not matches:
             logger.warning(f"无法解析Android设备屏幕尺寸: {result.stdout.strip()}")
             return None
 
-        return int(match.group(1)), int(match.group(2))
+        return int(matches[-1][0]), int(matches[-1][1])
 
     def _prepare_android_device(self, serial: str, command_runner=None) -> None:
-        """唤醒Android设备，并尽量保持连接期间屏幕常亮。"""
+        """显式授权后才允许唤醒、解锁和修改常亮设置。"""
+        if not permitted("prepare", serial):
+            return
         from wzry_ai.config import ADB_PATH
 
         startupinfo = None
@@ -261,6 +260,8 @@ class GameServices:
         ]
 
         for command in commands:
+            if not permitted("prepare", serial):
+                return
             try:
                 result = runner(
                     command,
@@ -275,9 +276,7 @@ class GameServices:
 
             if getattr(result, "returncode", 0) != 0:
                 stderr = getattr(result, "stderr", "") or ""
-                logger.debug(
-                    f"Android设备准备命令未生效: {command[3:]}: {stderr.strip()}"
-                )
+                logger.debug(f"Android设备准备命令未生效: {command[3:]}: {stderr.strip()}")
 
         logger.info("已发送Android设备唤醒/常亮指令")
 
@@ -293,6 +292,7 @@ class GameServices:
             return
         from wzry_ai.config import DEFAULT_REGIONS
 
+        self._windows_open = True
         cv2.namedWindow("EVE", cv2.WINDOW_NORMAL)
         cv2.namedWindow("EVE Check", cv2.WINDOW_NORMAL)
         cv2.moveWindow("EVE", 50, 50)
@@ -308,6 +308,8 @@ class GameServices:
     def _init_state_detection(self):
         """初始化状态检测系统"""
         logger.info("初始化状态检测系统...")
+        from wzry_ai.game_manager import TemplateMatcher, ClickExecutor, GameStateDetector
+
         self.template_matcher = TemplateMatcher(match_scale=1.0)
         self.click_executor = ClickExecutor(adb_device=self.adb_device, use_adb=True)  # pyright: ignore[reportArgumentType]
         self.state_detector = GameStateDetector(
@@ -318,98 +320,81 @@ class GameServices:
         )
         logger.info("状态检测系统初始化完成")
 
+    def _listener(self):
+        generation = self.hub.generation
+
+        def publish(image, *, at=None):
+            if self.hub.publish(image, generation, at=at):
+                frame = self.hub.latest
+                if frame is not None:
+                    self.frame_container[0] = frame.image
+                    self.frame_update_counter[0] = frame.number
+
+        return publish
+
     def _init_scrcpy(self):
-        """初始化scrcpy连接"""
-        frame_source_mode = _resolve_frame_source_mode()
-        logger.info(f"画面帧源模式: {frame_source_mode}")
-
-        def on_frame(frame):
-            if frame is not None:
-                self.frame_container[0] = frame
-                self.frame_update_counter[0] += 1
-
-        if frame_source_mode == "adb":
-            logger.warning("画面帧源模式为 ADB 截图，未启动 scrcpy")
-            self._start_adb_screenshot_fallback(on_frame)
+        """Own the decoder thread so that fallback cannot leave an old stream alive."""
+        mode = _resolve_frame_source_mode()
+        if not self.adb_device:
+            raise RuntimeError("需明确指定设备")
+        if mode == "adb":
+            self.source = "adb"
+            self._start_adb_screenshot_fallback(self._listener())
             return
 
-        import scrcpy
-        from wzry_ai.device.ScrcpyTool import ScrcpyTool
-
-        logger.info("初始化 ScrcpyTool 连接...")
-
-        device_serial = self.adb_device
-        if device_serial is None:
-            raise RuntimeError("ADB device not initialized")
+        self._stream_error = None
         try:
-            self.scrcpy_tool = ScrcpyTool(device_serial=device_serial)
-            self.scrcpy_tool.client.add_listener(scrcpy.EVENT_FRAME, on_frame)
-            self.scrcpy_tool.client.max_fps = 30
-            self.scrcpy_tool.client.start(threaded=True)
-        except Exception as exc:
-            if frame_source_mode == "auto" and self._should_use_android_device():
-                logger.warning(f"scrcpy 启动失败，切换到 ADB 截图帧源: {exc}")
-                self._start_adb_screenshot_fallback(on_frame)
-                return
-            raise RuntimeError(
-                "scrcpy 帧源启动失败，已禁止回退 ADB 截图；请检查 USB 调试授权、"
-                "scrcpy-client/av 依赖和本地 adb 连接"
-            ) from exc
+            import scrcpy
+            from wzry_ai.device.ScrcpyTool import ScrcpyTool
 
-        first_frame_timeout = _resolve_scrcpy_first_frame_timeout()
-        if self._wait_for_first_scrcpy_frame(timeout=first_frame_timeout):
-            from wzry_ai.utils.scrcpy_control import set_active_scrcpy_client
-
-            set_active_scrcpy_client(self.scrcpy_tool.client)
-            logger.info("ScrcpyTool 连接成功")
-            return
-
-        if frame_source_mode == "auto" and self._should_use_android_device():
-            logger.warning("scrcpy 未收到有效首帧，切换到 ADB 截图帧源")
-            try:
-                from wzry_ai.utils.scrcpy_control import clear_active_scrcpy_client
-
-                clear_active_scrcpy_client(self.scrcpy_tool.client)
-                self.scrcpy_tool.client.stop()
-            except Exception as exc:
-                logger.debug(f"停止无帧 scrcpy 客户端失败: {exc}")
-            self._start_adb_screenshot_fallback(on_frame)
-            return
-
-        if frame_source_mode == "scrcpy":
-            try:
-                from wzry_ai.utils.scrcpy_control import clear_active_scrcpy_client
-
-                clear_active_scrcpy_client(self.scrcpy_tool.client)
-                self.scrcpy_tool.client.stop()
-            except Exception as exc:
-                logger.debug(f"停止无帧 scrcpy 客户端失败: {exc}")
-            raise RuntimeError(
-                f"scrcpy 在 {first_frame_timeout:.1f} 秒内未收到有效首帧，"
-                "已禁止回退 ADB 截图"
+            self.scrcpy_tool = ScrcpyTool(device_serial=self.adb_device)
+            client = self.scrcpy_tool.client
+            client._wzry_control_enabled = (
+                self._should_use_android_device()
+                and os.getenv("WZRY_INPUT_MODE", "auto").strip().lower()
+                not in {"adb", "android", "touch"}
+                and any(self.gate.allows(s) for s in ("ui", "battle", "maintenance"))
             )
+            client.add_listener(scrcpy.EVENT_FRAME, self._listener())
+            client.max_fps = 30
 
-        logger.warning("scrcpy 已连接但暂未收到有效首帧")
+            def stream():
+                try:
+                    client.start(threaded=False)
+                except Exception as exc:
+                    self._stream_error = exc
+                finally:
+                    if self._closed or self.scrcpy_tool is None:
+                        client.stop()
+
+            self._stream_thread = threading.Thread(target=stream, name="ScrcpyStream", daemon=True)
+            self._stream_thread.start()
+            timeout = _resolve_scrcpy_first_frame_timeout()
+            if not self._wait_for_first_scrcpy_frame(timeout=timeout):
+                raise RuntimeError(self._stream_error or f"{timeout:.1f} 秒内未收到有效首帧")
+            self.source = "scrcpy"
+        except Exception as exc:
+            self._stop_source()
+            if mode != "auto" or not self._should_use_android_device():
+                raise RuntimeError(f"scrcpy 强制帧源启动失败 {exc}") from exc
+            logger.warning("scrcpy 不可用，退到 ADB 截图观察 %s", exc)
+            self.gate.revoke()
+            self.source = "adb"
+            self._start_adb_screenshot_fallback(self._listener())
 
     def _wait_for_first_scrcpy_frame(self, timeout: float = 2.0) -> bool:
-        """等待scrcpy首帧，避免无帧黑窗口继续运行。"""
-        deadline = time.time() + timeout
-        start_counter = self.frame_update_counter[0]
-        while time.time() < deadline:
-            if (
-                self.frame_container[0] is not None
-                and self.frame_update_counter[0] > start_counter
-            ):
+        deadline = time.monotonic() + timeout
+        cursor = self.hub.subscribe()
+        while time.monotonic() < deadline:
+            if cursor.read(0.05) is not None:
                 return True
-            time.sleep(0.05)
+            if self._stream_error or not self._stream_thread.is_alive():
+                break
         return False
 
     def _start_adb_screenshot_fallback(self, on_frame) -> None:
         """启动ADB screencap后备帧源，用于不兼容scrcpy视频流的真机。"""
-        if (
-            self._adb_screenshot_thread is not None
-            and self._adb_screenshot_thread.is_alive()
-        ):
+        if self._adb_screenshot_thread is not None and self._adb_screenshot_thread.is_alive():
             return
 
         self._adb_screenshot_stop.clear()
@@ -423,11 +408,11 @@ class GameServices:
         def run_loop() -> None:
             logger.info(f"ADB截图帧源启动，目标FPS: {fps:.1f}")
             while not self._adb_screenshot_stop.is_set():
-                started = time.time()
+                started = time.monotonic()
                 frame = self._capture_adb_screenshot_frame()
                 if frame is not None:
-                    on_frame(frame)
-                elapsed = time.time() - started
+                    on_frame(frame, at=started)
+                elapsed = time.monotonic() - started
                 self._adb_screenshot_stop.wait(max(0.0, interval - elapsed))
             logger.info("ADB截图帧源已停止")
 
@@ -469,100 +454,43 @@ class GameServices:
             return None
         return frame
 
-    def _start_battle_system(self) -> bool:
-        """启动战斗系统线程"""
-        logger.info("正在启动战斗系统...")
+    def _stop_source(self) -> None:
+        self.hub.invalidate()
+        self.frame_container[0] = None
+        self._adb_screenshot_stop.set()
+        if self.scrcpy_tool:
+            try:
+                self.scrcpy_tool.client.stop()
+            except Exception as exc:
+                logger.warning("关闭 scrcpy 通道失败 %s", exc)
+        for thread in (self._stream_thread, self._adb_screenshot_thread):
+            if thread and thread is not threading.current_thread():
+                thread.join(timeout=3.5)
+                if thread.is_alive():
+                    raise RuntimeError(f"旧帧源仍在运行 {thread.name}，拒绝启动新帧源")
+        self._stream_thread = self._adb_screenshot_thread = self.scrcpy_tool = None
+        self.source = ""
 
-        try:
-            from wzry_ai.movement.movement_logic_yao import run_fusion_logic_v2
-
-            battle_managed = self.thread_supervisor.register(
-                "battle_system",
-                run_fusion_logic_v2,
-                args=(
-                    self.skill_queue,
-                    self.pause_event,
-                    self.status_queue,
-                    self.model1_data_queue,
-                    self.model2_data_queue,
-                ),
-                daemon=True,
-            )
-            battle_managed.create_thread().start()
-            logger.info("✓ 战斗系统线程已启动")
-            return True
-
-        except Exception as e:
-            logger.error(f"战斗系统启动失败: {e}", exc_info=True)
-            return False
-
-    def _start_skill_system(self) -> bool:
-        """启动技能系统线程"""
-        logger.info("正在启动技能系统...")
-
-        try:
-            from wzry_ai.config import DEFAULT_SUPPORT_HERO
-
-            # 动态加载技能逻辑类
-            if DEFAULT_SUPPORT_HERO == "瑶":
-                from wzry_ai.skills.yao_skill_logic_v2 import YaoSkillLogic
-
-                skill_logic = YaoSkillLogic()
-            elif DEFAULT_SUPPORT_HERO == "蔡文姬":
-                from wzry_ai.skills.caiwenji_skill_logic_v2 import CaiwenjiSkillLogic
-
-                skill_logic = CaiwenjiSkillLogic()
-            elif DEFAULT_SUPPORT_HERO == "明世隐":
-                from wzry_ai.skills.mingshiyin_skill_logic_v2 import (
-                    MingshiyinSkillLogic,
-                )
-
-                skill_logic = MingshiyinSkillLogic()
-            else:
-                logger.error(f"不支持的英雄: {DEFAULT_SUPPORT_HERO}")
-                logger.error("支持的英雄: 瑶, 蔡文姬, 明世隐")
-                return False
-
-            skill_managed = self.thread_supervisor.register(
-                "skill_system",
-                skill_logic.run,
-                args=(self.skill_queue,),
-                daemon=True,
-            )
-            skill_managed.create_thread().start()
-            logger.info(f"✓ 技能系统线程已启动 (英雄: {DEFAULT_SUPPORT_HERO})")
-            return True
-
-        except Exception as e:
-            logger.error(f"技能系统启动失败: {e}", exc_info=True)
-            return False
-
-    def _setup_thread_supervision(self):
-        """设置线程监督"""
-        logger.info("正在设置线程监督...")
-
-        try:
-            # ThreadSupervisor 使用 check_and_restart() 方法
-            # 需要在主循环中定期调用，这里只是标记已设置
-            logger.info("✓ 线程监督已配置（将在主循环中定期检查）")
-        except Exception as e:
-            logger.error(f"线程监督配置失败: {e}", exc_info=True)
+    def reconnect(self):
+        if self._closed:
+            raise RuntimeError("会话已结束")
+        self.gate.revoke()
+        self._stop_source()
+        self._init_scrcpy()
 
     def cleanup(self):
-        """清理资源"""
+        if self._closed:
+            return
+        self._closed = True
+        self.gate.revoke()
+        self.hub.close()
+        self.thread_supervisor.stop_event.set()
         try:
-            self._adb_screenshot_stop.set()
-            if self._adb_screenshot_thread is not None:
-                self._adb_screenshot_thread.join(timeout=2)
-            if self.scrcpy_tool:
-                from wzry_ai.utils.scrcpy_control import clear_active_scrcpy_client
-
-                clear_active_scrcpy_client(self.scrcpy_tool.client)
-                self.scrcpy_tool.client.stop()
+            self._stop_source()
+        finally:
             self.thread_supervisor.stop_all()
-            cv2.destroyAllWindows()
-        except Exception as e:
-            logger.error(f"清理资源时出错: {e}")
+            if self._windows_open:
+                cv2.destroyAllWindows()
 
 
 __all__ = ["GameServices"]

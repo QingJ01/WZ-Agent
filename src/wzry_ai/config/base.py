@@ -19,9 +19,7 @@ import os
 import shutil
 from importlib import import_module
 
-get_runtime_path_resolver = import_module(
-    "wzry_ai.utils.resource_resolver"
-).get_runtime_path_resolver
+get_runtime_path_resolver = import_module("wzry_ai.utils.resource_resolver").get_runtime_path_resolver
 
 # ========== 自动启动开关 ==========
 # AUTO_LAUNCH控制程序是否自动启动游戏流程
@@ -103,7 +101,9 @@ def _find_adb_path():
         r"C:\Program Files\MuMu\emulator\nemu\EmulatorShell\adb.exe",
         r"C:\Program Files (x86)\MuMu\emulator\nemu\EmulatorShell\adb.exe",
         os.path.join(os.path.expanduser("~"), "Desktop", "手机投屏", "adb.exe"),
-        os.path.join(os.path.expanduser("~"), "AppData", "Local", "Android", "Sdk", "platform-tools", "adb.exe"),
+        os.path.join(
+            os.path.expanduser("~"), "AppData", "Local", "Android", "Sdk", "platform-tools", "adb.exe"
+        ),
     ]
     for path in _COMMON_ADB_PATHS:
         if os.path.isfile(path):
@@ -175,20 +175,15 @@ MODELS_DIR = os.fspath(_PATH_RESOLVER.models_dir())  # 模型文件目录
 DATA_DIR = os.fspath(_PATH_RESOLVER.data_dir())  # 数据文件目录
 
 MODEL1_WEIGHTS = os.fspath(
-    os.environ.get("WZRY_MODEL1_WEIGHTS", "").strip()
-    or _PATH_RESOLVER.resolve_model("best_perfect.pt")
+    os.environ.get("WZRY_MODEL1_WEIGHTS", "").strip() or _PATH_RESOLVER.resolve_model("best_perfect.pt")
 )  # 模型1权重文件（英雄检测）
 MODEL2_WEIGHTS = os.fspath(
-    os.environ.get("WZRY_MODEL2_WEIGHTS", "").strip()
-    or _PATH_RESOLVER.resolve_model("WZRY-health.pt")
+    os.environ.get("WZRY_MODEL2_WEIGHTS", "").strip() or _PATH_RESOLVER.resolve_model("WZRY-health.pt")
 )  # 模型2权重文件（血条检测）
 MODEL3_WEIGHTS = os.fspath(
-    os.environ.get("WZRY_MODEL3_WEIGHTS", "").strip()
-    or _PATH_RESOLVER.resolve_model("wzry.pt")
+    os.environ.get("WZRY_MODEL3_WEIGHTS", "").strip() or _PATH_RESOLVER.resolve_model("wzry.pt")
 )  # 模型3权重文件（游戏事件检测：击杀、被塔攻击等）
-CLASS_NAMES_FILE = os.fspath(
-    _PATH_RESOLVER.resolve_data("name_with_chinese.txt")
-)  # 类别名称文件
+CLASS_NAMES_FILE = os.fspath(_PATH_RESOLVER.resolve_data("name_with_chinese.txt"))  # 类别名称文件
 
 # ========== 类别 ID 范围定义 ==========
 # 定义不同阵营的类别ID范围，用于区分自己、队友和敌人
@@ -198,14 +193,7 @@ ENEMY_CLASS_ID_MIN = 0  # 敌人（红色血条）的最小类别ID
 
 # ========== Model2: 血条类别 ==========
 # MODEL2_CLASS_NAMES列表定义模型2检测的血条类别名称
-MODEL2_CLASS_NAMES = [
-    "g_self_health_health",  # 自己满血
-    "b_team_health",  # 队友满血
-    "b_low_health",  # 低血量
-    "g_in_head_health",  # 头顶血条
-    "g_in_head_low_health",  # 头顶低血条
-    "r_enemy_health",  # 敌人血条
-]
+MODEL2_CLASS_NAMES = ["g_self_health", "b_team_health", "r_enemy_health"]
 
 # ========== 网格地图配置 ==========
 # 用于路径规划和移动控制的网格系统参数
@@ -268,13 +256,13 @@ MINIMAP_SCALE_X = MINIMAP_TO_SCREEN["screen_w"] / MINIMAP_TO_SCREEN["fov_w"]  # 
 MINIMAP_SCALE_Y = MINIMAP_TO_SCREEN["screen_h"] / MINIMAP_TO_SCREEN["fov_h"]  # ≈18.9
 
 # ========== 地图预处理与寻路系统配置 ==========
-HERO_INFLATION_RADIUS = 3          # 障碍物膨胀半径（网格单元，≈5 小地图像素）
+HERO_INFLATION_RADIUS = 3  # 障碍物膨胀半径（网格单元，≈5 小地图像素）
 PATHFINDING_MAX_ITERATIONS = 2000  # A* 最大迭代次数
 CLEARANCE_PENALTY_THRESHOLD = 5.0  # 开始惩罚的间距阈值（网格单元）
-CLEARANCE_PENALTY_WEIGHT = 0.5     # 间距惩罚权重
-TURN_PENALTY = 0.3                 # 转向惩罚
-PATH_CACHE_SIZE = 50               # 路径缓存大小
-PATH_REPLAN_DISTANCE = 10          # 目标移动多少格触发重规划
-SKELETON_MIN_CLEARANCE = 3.0       # 骨架提取最小间距
-LOOKAHEAD_DISTANCE = 8             # 前瞻距离（网格单元，≈13 小地图像素）
-CORRIDOR_TOLERANCE = 5             # 走廊容差（网格单元）
+CLEARANCE_PENALTY_WEIGHT = 0.5  # 间距惩罚权重
+TURN_PENALTY = 0.3  # 转向惩罚
+PATH_CACHE_SIZE = 50  # 路径缓存大小
+PATH_REPLAN_DISTANCE = 10  # 目标移动多少格触发重规划
+SKELETON_MIN_CLEARANCE = 3.0  # 骨架提取最小间距
+LOOKAHEAD_DISTANCE = 8  # 前瞻距离（网格单元，≈13 小地图像素）
+CORRIDOR_TOLERANCE = 5  # 走廊容差（网格单元）

@@ -14,20 +14,18 @@
 """
 
 import time
-from pathlib import Path
 from typing import Any
 
 # 第三方库
 import cv2
 import numpy as np
-from ultralytics.models import YOLO
+from wzry_ai.config.model_manifest import load_detector
 
 # 本地模块
 from wzry_ai.config import (
     CLASS_NAMES_FILE,
     DEFAULT_REGIONS,
     ENEMY_CLASS_ID_MIN,
-    FPS,
     MODEL1_CONFIDENCE_THRESHOLD,
     MODEL1_WEIGHTS,
     SELF_CLASS_ID_RANGE,
@@ -36,7 +34,7 @@ from wzry_ai.config import (
 from wzry_ai.utils.frame_manager import get_minimap_frame
 from wzry_ai.config.heroes.mapping import get_hero_chinese
 from wzry_ai.utils.logging_utils import get_logger
-from wzry_ai.utils.utils import get_cuda_device, cv2_add_chinese_text
+from wzry_ai.utils.utils import cv2_add_chinese_text
 
 # 获取模块日志记录器
 logger = get_logger(__name__)
@@ -195,13 +193,15 @@ _enemy_tracker = MinimapTracker(buffer_size=5, timeout=1.5, match_distance=30)
 _self_position_buffer = []
 
 # 加载YOLO模型，自动检测CUDA可用性
-model = YOLO(MODEL1_WEIGHTS)
-device = get_cuda_device()
-if device == "cuda":
-    logger.info("CUDA 可用，使用 GPU 推理")
-else:
-    logger.info("CUDA 不可用，使用 CPU 推理")
-model.to(device)
+model = None
+
+
+def _get_model():
+    global model
+    if model is None:
+        model = load_detector("minimap", MODEL1_WEIGHTS)
+    return model
+
 
 # 小地图截图区域配置
 monitor = DEFAULT_REGIONS["minimap"]
@@ -362,7 +362,7 @@ def detect(sct=None, frame=None, visualize=True):
         return cached
 
     # 直接传原始帧给 YOLO，让 ultralytics 内部做 letterbox 保持宽高比
-    results = model.predict(frame, conf=confidence_threshold, imgsz=384, verbose=False)
+    results = _get_model().predict(frame, conf=confidence_threshold, imgsz=384, verbose=False)
 
     # 坐标直接对应原始帧，scale 为 1
     scale_x = 1.0
@@ -612,7 +612,7 @@ def detect(sct=None, frame=None, visualize=True):
 
     elif g_center is not None and _attached_proxy_track_id is not None:
         # YOLO 重新检测到自身绿色图标 → 释放附身代理
-        logger.info(f"[附身代理] 自身重新出现，释放队友轨迹锁定")
+        logger.info("[附身代理] 自身重新出现，释放队友轨迹锁定")
         _attached_proxy_track_id = None
         _proxy_lock_time = None
 

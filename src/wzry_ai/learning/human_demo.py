@@ -696,7 +696,7 @@ class HumanDemoRuntime:
             self._latest_action = None
         if action is None:
             return None
-        if now - action.timestamp > max_age:
+        if not 0 <= now - action.timestamp <= max_age:
             return None
         return action
 

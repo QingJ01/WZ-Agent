@@ -5,10 +5,10 @@ from __future__ import annotations
 from wzry_ai.utils.runtime_flags import is_ai_control_enabled
 
 
-def test_ai_control_enabled_defaults_to_true_when_env_missing(monkeypatch):
+def test_ai_control_enabled_defaults_to_false_when_env_missing(monkeypatch):
     monkeypatch.delenv("WZRY_AI_CONTROL_ENABLED", raising=False)
 
-    assert is_ai_control_enabled() is True
+    assert is_ai_control_enabled() is False
 
 
 def test_ai_control_enabled_reads_false_values(monkeypatch):

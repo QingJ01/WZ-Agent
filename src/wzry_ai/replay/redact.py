@@ -1,0 +1,137 @@
+"""Portable debugging clips from a strict allowlist and a fresh rule engine."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+import re
+
+from wzry_ai.control.arbiter import UI_TARGETS
+from wzry_ai.game_manager.practice_flow import ALL_STATES
+from wzry_ai.resources.catalog import catalog
+from wzry_ai.runtime.contracts import Interface, Observation
+from .trace import read_trace, TraceWriter, Step
+
+_ROLES = {"ui", "icons", "minimap", "health", "events"}
+_STATUS = {"ok", "error", "skipped", "disabled", "unavailable", "expired"}
+_SIGNAL = {
+    "form",
+    "q",
+    "e",
+    "r",
+    "f",
+    "active_item",
+    "attack",
+    "recover",
+    "recall",
+    "level_ult",
+    "level_1",
+    "level_2",
+    "buy_item",
+    "link",
+    "stance",
+}
+_VALUE = {
+    "ready",
+    "cooldown",
+    "casting",
+    "attached",
+    "deer",
+    "normal",
+    "ally",
+    "enemy",
+    "none",
+    "gone",
+    "unknown",
+    "attack",
+    "defense",
+    "cancelled",
+    "finished",
+}
+_EVENTS = {"kill_hero", "kill_hero_assist", "kill_unit", "kill_unit_assist", "tower_attack"}
+
+
+def _point(p):
+    return len(p) == 2 and all(type(v) is int for v in p) and 0 <= p[0] < 1920 and 0 <= p[1] < 1080
+
+
+def _box(box):
+    return box if len(box) == 4 and _point(box[:2]) and _point(box[2:]) else ()
+
+
+def redact(obs, number, generation, elapsed):
+    def detection(d):
+        return replace(d, key=d.key if d.key in catalog() else "", box=_box(d.box))
+
+    ui = obs.ui
+    clean = Interface(
+        ui.state if ui.state in ALL_STATES else "unknown",
+        ui.confidence,
+        {k: p for k, p in ui.hits.items() if k in UI_TARGETS and _point(p)},
+        ui.selected if ui.selected in {"yao", "caiwenji", "mingshiyin"} else "",
+        "manual_intervention" if ui.blocked else "",
+        "redacted",
+    )
+    signals = {k: v for k, v in obs.signals.items() if k in _SIGNAL and v in _VALUE}
+    link = obs.signals.get("link_point")
+    if (
+        isinstance(link, str)
+        and re.fullmatch(r"[0-9]{1,4},[0-9]{1,4}", link)
+        and _point(tuple(map(int, link.split(","))))
+    ):
+        signals["link_point"] = link
+    return Observation(
+        number,
+        elapsed,
+        generation,
+        "redacted",
+        clean,
+        tuple(detection(d) for d in obs.minimap if 0 <= d.x < 360 and 0 <= d.y < 380),
+        tuple(detection(d) for d in obs.bars if 0 <= d.x < 1920 and 0 <= d.y < 1080),
+        tuple(
+            replace(
+                e, box=_box(e.box), owner=e.owner if e.owner in {"self", "ally", "enemy"} else "unknown"
+            )
+            for e in obs.events
+            if e.name in _EVENTS
+        ),
+        signals,
+        {k: v if v in _STATUS else "error" for k, v in obs.status.items() if k in _ROLES},
+        {k: min(v, 60000.0) for k, v in obs.age_ms.items() if k in _ROLES},
+    )
+
+
+def export_clip(source, output, *, first=1, last=None):
+    """1-based inclusive record numbers, no original clocks, metadata, text, actions or images."""
+    from contextlib import ExitStack
+    from wzry_ai.battle.engine import Engine
+
+    if first < 1 or (last is not None and last < first) or Path(output).suffix.lower() != ".jsonl":
+        raise ValueError("请指定从 1 开始的有效片段和新 JSONL 文件")
+    stream = read_trace(source)
+    next(stream)
+    engine = Engine()
+    count = gen = 0
+    prev = None
+    with ExitStack() as stack:
+        stack.callback(stream.close)
+        for i, row in enumerate(stream, 1):
+            if i < first:
+                continue
+            if last is not None and i > last:
+                break
+            if not count:
+                writer = stack.enter_context(
+                    TraceWriter(output, {**engine.resources, "redacted": True}, mode="replay")
+                )
+            original = Observation.from_dict(row["observation"])
+            if original.generation != prev:
+                prev = original.generation
+                gen += 1
+                start = original.at
+            count += 1
+            obs = redact(original, count, gen, round(original.at - start, 6))
+            writer.append(Step(obs, engine.step(obs)))
+    if not count:
+        raise ValueError("所选片段没有观测")
+    return {"frames": count, "mode": "replay", "redacted": True, "device_writes": 0}

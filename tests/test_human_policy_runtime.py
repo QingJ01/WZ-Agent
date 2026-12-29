@@ -42,7 +42,7 @@ def test_human_policy_runtime_uses_injected_predictor():
     assert len(seen["features"]) == feature_len
 
 
-def test_human_policy_runtime_pads_feature_vector_for_saved_input_dim():
+def test_human_policy_runtime_rejects_mismatched_saved_input_dim():
     runtime = HumanPolicyRuntime(
         model=None,
         actions=("no_op", "cast_e"),
@@ -51,9 +51,8 @@ def test_human_policy_runtime_pads_feature_vector_for_saved_input_dim():
         predictor=lambda features: HumanPolicyPrediction("cast_e", 0.8),
     )
 
-    prediction = runtime.predict({"self_health": 50})
-
-    assert prediction.action == "cast_e"
+    with pytest.raises(ValueError, match="输入维度"):
+        runtime.predict({"self_health": 50})
 
 
 def test_load_human_policy_rejects_collapsed_training_report(tmp_path):

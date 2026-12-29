@@ -17,7 +17,8 @@ import time
 from abc import ABC, abstractmethod
 from queue import Empty
 
-from wzry_ai.utils.keyboard_controller import tap
+from wzry_ai.control.permissions import permitted, key_scope
+
 from wzry_ai.utils.logging_utils import get_logger
 
 from wzry_ai.config import (
@@ -35,6 +36,11 @@ from wzry_ai.config import (
 )
 
 logger = get_logger(__name__)
+
+
+def tap(*args, **kwargs):
+    from wzry_ai.utils.keyboard_controller import tap as send
+    return send(*args, **kwargs)
 
 LEVEL_UP_TAP_GAP_SECONDS = 0.08
 DEFAULT_AUTO_LEVEL_UP_KEYS = (KEY_LEVEL_1, KEY_LEVEL_ULT)
@@ -225,6 +231,9 @@ class HeroSkillLogicBase(ABC):
             调用键盘控制器模拟按键操作，实现技能释放
             根据silent参数控制是否输出技能释放日志
         """
+        if (self.paused or not (self.health_info or {}).get("game_detected")
+                or not permitted(key_scope(skill_key))):
+            return
         if not silent:
             name = skill_name or skill_key.upper()
             self._log(f"[技能释放] {name}")
@@ -246,7 +255,7 @@ class HeroSkillLogicBase(ABC):
         
         current_time = time.time()
         if current_time - self.last_attack_time > 0.5:
-            self._log(f"[普攻] 攻击间隔达标，执行普攻")
+            self._log("[普攻] 攻击间隔达标，执行普攻")
             self.tap_skill(KEY_ATTACK, "普攻")
             self.last_attack_time = current_time
 
@@ -262,9 +271,10 @@ class HeroSkillLogicBase(ABC):
         升级顺序：
             优先升级大招，然后一技能，最后二技能
         """
-        if self.paused:
+        if (self.paused or not (self.health_info or {}).get("game_detected")
+                or not permitted("maintenance")):
             return
-        
+
         current_time = time.time()
         if current_time - self.last_buy_time > 3:
             self.tap_skill(KEY_BUY_ITEM, "买装备", silent=True)
@@ -365,7 +375,6 @@ class HeroSkillLogicBase(ABC):
         返回值：
             bool: 是否在椭圆范围内
         """
-        from math import sqrt
         if dx is None or dy is None or raw_dy is None:
             return False
         
@@ -442,3 +451,42 @@ class HeroSkillLogicBase(ABC):
     def check_and_use_skills(self):
         """子类必须实现：英雄特有的技能释放逻辑"""
         pass
+
+
+class EpisodeSkillBase:
+    """Pure counterpart to the legacy loop. Cooldowns advance only on transport receipts."""
+    ranges = {}
+    learned_actions = frozenset()
+    special = frozenset()
+    maintenance = frozenset({"level_1","level_2","level_ult","buy_item"})
+
+    def __init__(self, key, display):
+        from wzry_ai.config.heroes.support_config import SUPPORT_HERO_CONFIG
+        self.key,self.display=key,display
+        self.config=SUPPORT_HERO_CONFIG[display]
+        self.sent_at={}
+        self.allowed=self.allowed_actions()
+
+    @classmethod
+    def allowed_actions(cls):
+        return cls.maintenance | cls.special | {"move","recall","recover","cast_active_item","cast_f"}
+
+    def sent(self,action,at):
+        self.sent_at[action]=at
+
+    def ready(self, action, at, signals, signal, delay=.75):
+        return signals.get(signal)=="ready" and at-self.sent_at.get(action,-100)>=delay
+
+    def maintain(self, at, signals, levels):
+        from wzry_ai.runtime.contracts import Intent
+        cfg=self.config["auto_maintenance"]
+        result=[]
+        if cfg["level_up"]["enabled"] and all(at-self.sent_at.get(n,-100)>=cfg["level_up"]["interval"]
+                                               for n in self.maintenance if n.startswith("level_")):
+            for n in levels:
+                if n in self.maintenance and n.startswith("level_") and signals.get(n)=="ready":
+                    result.append(Intent(n,"upgrade_visible",12,"maintenance",expected=(n+"=gone",)))
+                    break
+        if cfg["buy_item"]["enabled"] and self.ready("buy_item",at,signals,"buy_item",cfg["buy_item"]["interval"]):
+            result.append(Intent("buy_item","item_visible",10,"maintenance",expected=("buy_item=gone",)))
+        return result

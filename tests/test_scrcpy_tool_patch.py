@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-import scrcpy
+import pytest
+
+scrcpy = pytest.importorskip("scrcpy", reason="scrcpy-client transport integration")
 
 from wzry_ai.device.ScrcpyTool import (
     _patched_deploy_server,
@@ -79,6 +81,7 @@ class _FakeDevice:
 class _FakeLocalClient:
     def __init__(self):
         self._wzry_use_local_scrcpy_server = True
+        self._wzry_control_enabled = True
         self._wzry_local_scrcpy_server_path = "D:/project/wzry_ai/scrcpy/scrcpy-server"
         self._wzry_local_scrcpy_server_version = "3.3.4"
         self.device = _FakeDevice()
@@ -145,3 +148,19 @@ def test_patched_init_server_connection_uses_two_raw_stream_sockets():
     assert client.device.sockets[0].blocking is False
     assert client.device_name == "fake-serial"
     assert client.resolution is None
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_observation_client_never_opens_control_or_requests_wakeup(local):
+    client = _FakeLocalClient()
+    client._wzry_control_enabled = False
+    client._wzry_use_local_scrcpy_server = local
+    client.lock_screen_orientation = -1
+    _patched_deploy_server(client)
+    _patched_init_server_connection(client)
+    cmd = client.device.shell_calls[0][0]
+    assert "control=false" in cmd and "power_on=false" in cmd and "stay_awake=false" in cmd
+    assert "clipboard_autosync=false" in cmd and "control=true" not in cmd
+    assert client.control_socket is None and len(client.device.connections) == 1
+    if not local:
+        assert "1.24" in cmd and "send_device_meta=false" in cmd

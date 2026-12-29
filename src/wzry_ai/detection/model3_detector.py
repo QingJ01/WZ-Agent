@@ -5,14 +5,12 @@
 """
 
 import logging
-import time
 from typing import Any
 import cv2
 import numpy as np
 from collections import deque
-from ultralytics.models import YOLO
+from wzry_ai.config.model_manifest import load_detector
 from wzry_ai.config.base import MODEL3_WEIGHTS, MODEL3_CONFIDENCE_THRESHOLD, YOLO_IOU
-from wzry_ai.utils.utils import get_cuda_device, cv2_add_chinese_text
 
 logger = logging.getLogger(__name__)
 
@@ -75,13 +73,7 @@ def _init_model():
     if model is not None:
         return
     logger.info(f"加载模态3模型: {MODEL3_WEIGHTS}")
-    model = YOLO(MODEL3_WEIGHTS)
-    device = get_cuda_device()
-    if device == "cuda":
-        logger.info("模态3: CUDA 可用，使用 GPU 推理")
-    else:
-        logger.info("模态3: 使用 CPU 推理")
-    model.to(device)
+    model = load_detector("events", MODEL3_WEIGHTS)
 
 
 def detect(frame=None):
@@ -178,12 +170,8 @@ def detect(frame=None):
 
                     # 绘制标签（类别名+置信度）
                     label = f"{EVENT_NAMES_CN.get(class_name, class_name)} {conf:.2f}"
-                    label_size, _ = cv2.getTextSize(
-                        label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2
-                    )
-                    label_y = (
-                        y1 - 10 if y1 - 10 > label_size[1] else y1 + label_size[1] + 5
-                    )
+                    label_size, _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+                    label_y = y1 - 10 if y1 - 10 > label_size[1] else y1 + label_size[1] + 5
                     cv2.rectangle(
                         img,
                         (x1, label_y - label_size[1] - 5),

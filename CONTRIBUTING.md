@@ -10,10 +10,13 @@
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install --upgrade pip
-pip install -r requirements-dev.txt
+python -m pip install -r requirements-dev.txt
+python -m pip install --no-deps scrcpy-client==0.4.1
 ```
 
 ---
+
+基础回归只需安装 `requirements-test.txt`。完整版本的可选依赖与客户端兼容限制见[安装说明](docs/INSTALLATION.md)。
 
 ## 分支与提交
 
@@ -26,13 +29,16 @@ pip install -r requirements-dev.txt
 
 ## 测试要求
 
-提交前必须通过：
+提交前在可用环境运行全量测试和固定场景，并记录跳过原因。
 
 ```powershell
 python -m pytest -q
+python -m pytest -q -m practice
+python scripts/wz.py check --offline
+python -m compileall -q src scripts tests GUI.py Master_Auto.py
 ```
 
-涉及训练、GUI、坐标或策略模型质量门的改动，额外运行：
+涉及训练、GUI、坐标或策略模型质量门的改动还需要以下定向回归。
 
 ```powershell
 python -m pytest tests/test_gui_launcher.py tests/test_human_demo.py tests/test_human_policy_training.py tests/test_self_policy_training.py tests/test_human_policy_runtime.py -q
@@ -42,6 +48,8 @@ python -m pytest tests/test_gui_launcher.py tests/test_human_demo.py tests/test_
 
 ## 代码规范
 
+- 设备输入走 `control/dispatch.py` 和 `control/permissions.py`。新建议需要覆盖拒绝、撤销、过期和释放路径
+- 新英雄通过 `battle/hero_registry.py` 登记并使用 v2/base 接口。按键由 `config/keys.py` 维护
 - 业务逻辑放在 `src/wzry_ai/` 内，根目录入口保持薄封装
 - 不在运行时代码中写死个人绝对路径
 - 坐标、分辨率、触摸变换相关改动**必须**有测试

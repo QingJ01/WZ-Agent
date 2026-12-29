@@ -6,8 +6,13 @@ ADB工具模块
     用于连接安卓设备、执行命令、模拟点击滑动、截图等操作
 """
 
+from __future__ import annotations
+
 # 导入子进程模块，用于执行ADB命令
 import subprocess
+import re
+from pathlib import Path
+from wzry_ai.control.permissions import permitted
 
 # 导入os模块，用于读取环境变量
 import os
@@ -18,12 +23,10 @@ import time
 # 从typing导入类型提示
 from typing import IO, List, Optional, Tuple
 
-# 第三方库导入
-# adbutils库，用于Pythonic的ADB操作
-import adbutils
+from typing import TYPE_CHECKING
 
-# 导入AdbDevice类型
-from adbutils import AdbDevice
+if TYPE_CHECKING:
+    from adbutils import AdbDevice
 
 # 本地模块导入
 from wzry_ai.utils.logging_utils import get_logger
@@ -40,20 +43,9 @@ def _get_adb_path() -> str:
         _ADB_PATH = os.path.expanduser(os.path.expandvars(env_adb_path))
         return _ADB_PATH
 
-    if _ADB_PATH is None:
-        try:
-            from wzry_ai.device.emulator_manager import get_adb_path
+    from wzry_ai.config import ADB_PATH
 
-            _ADB_PATH = get_adb_path()
-        except ImportError:
-            # 如果导入失败，尝试从 config 导入
-            try:
-                from wzry_ai.config import ADB_PATH
-
-                _ADB_PATH = ADB_PATH
-            except ImportError:
-                _ADB_PATH = "adb"
-    return _ADB_PATH or "adb"
+    return ADB_PATH
 
 
 # 获取当前模块的日志记录器
@@ -119,6 +111,9 @@ class ADBTool:
             adb_path: ADB可执行文件路径，None则使用配置中的路径
         """
         # 初始化adbutils的adb对象
+        import adbutils
+
+        self._adb_error = adbutils.AdbError
         self.adb = adbutils.adb
         # 初始化模拟器类型为None
         self.emulator_type: Optional[str] = None
@@ -140,7 +135,8 @@ class ADBTool:
             try:
                 # 尝试连接设备
                 logger.info(f"连接到设备: {device_serial}")
-                self.adb.connect(device_serial)
+                if ":" in device_serial:
+                    self.adb.connect(device_serial)
             except (OSError, RuntimeError) as e:
                 # 连接失败，记录警告但不中断
                 logger.warning(f"连接警告: {e}")
@@ -181,12 +177,10 @@ class ADBTool:
                 "3. 模拟器已启动并分辨率为 1920x1080"
             )
 
-        # 使用第一个可用设备
+        if len(devices) != 1:
+            raise RuntimeError("多台设备已连接，请指定序列号")
         self.device_serial = devices[0]
         self._connected = True
-
-        # 初始化持久 shell 连接
-        self._init_persistent_shell()
 
     def _init_persistent_shell(self):
         """初始化持久 ADB shell 连接"""
@@ -214,22 +208,41 @@ class ADBTool:
             self._init_persistent_shell()
 
     def _shell_cmd(self, cmd: str):
-        """通过持久 shell 发送命令"""
+        """Only structured legacy UI actions may enter the persistent shell."""
+        if not self._can_input():
+            raise PermissionError("当前会话禁止界面操作")
+        serial = self.get_device_name(self.device_serial)
+        if not re.fullmatch(r"input keyevent (?:3|4|66)", cmd):
+            if not re.fullmatch(r"input (?:tap [0-9]{1,5} [0-9]{1,5}|swipe(?: [0-9]{1,5}){5})", cmd):
+                raise PermissionError("仅允许界面点击、短滑动和导航键")
+            points = list(map(int, cmd.split()[2:]))
+            if len(points) == 5 and not 1 <= points.pop() <= 1500:
+                raise PermissionError("滑动时长无效")
+            w, h = self.get_device_resolution()
+            if any(x >= w or y >= h for x, y in zip(points[::2], points[1::2])):
+                raise PermissionError("触点不在设备画面内")
         self._ensure_shell_alive()
+        shell_stdin = self._get_shell_stdin()
+        if serial != self.get_device_name(self.device_serial) or not self._can_input():
+            raise PermissionError("设备已切换或授权到期")
         try:
-            shell_stdin = self._get_shell_stdin()
             shell_stdin.write(f"{cmd}\n".encode())
             shell_stdin.flush()
-        except (BrokenPipeError, OSError) as e:
-            logger.error(f"持久 Shell 写入失败: {e}，尝试重连")
-            self._init_persistent_shell()
-            shell_stdin = self._get_shell_stdin()
-            shell_stdin.write(f"{cmd}\n".encode())
-            shell_stdin.flush()
+        except (BrokenPipeError, OSError):
+            # A dropped response leaves execution uncertain. Do not replay a tap.
+            self.close()
+            self._persistent_shell = None
+            raise
+
+    def _can_input(self):
+        return permitted("ui", self.get_device_name(self.device_serial))
 
     def __del__(self):
+        self.close()
+
+    def close(self):
         """清理持久 shell 进程"""
-        if self._persistent_shell and self._persistent_shell.poll() is None:
+        if getattr(self, "_persistent_shell", None) and self._persistent_shell.poll() is None:
             try:
                 shell_stdin = self._persistent_shell.stdin
                 if shell_stdin is not None:
@@ -352,6 +365,8 @@ class ADBTool:
         for e in self.get_devices():
             if e.serial == name:
                 # 找到匹配设备，设置为当前设备
+                self.close()
+                self._persistent_shell = None
                 self.device_serial = e
                 return True
         return False
@@ -388,6 +403,8 @@ class ADBTool:
         返回值：
             str: 命令输出结果
         """
+        if command not in {"wm size", "getprop ro.product.cpu.abi"}:
+            raise PermissionError("未授权的 ADB 命令")
         return self.device_serial.shell(command)
 
     def execute_command_non_result(self, command: str):
@@ -400,7 +417,7 @@ class ADBTool:
         参数说明：
             command: 要执行的命令
         """
-        self.device_serial.shell(command)
+        self.execute_command(command)
 
     @staticmethod
     def get_device_name(name: AdbDevice) -> str:
@@ -440,7 +457,7 @@ class ADBTool:
             self._connected = True
             logger.info(f"设备重连成功: {serial}")
             return True
-        except (OSError, RuntimeError, adbutils.AdbError) as e:
+        except (OSError, RuntimeError, self._adb_error) as e:
             self._connected = False
             logger.error(f"设备重连失败: {e}")
             return False
@@ -459,6 +476,11 @@ class ADBTool:
         返回值：
             Tuple[bool, str]: (是否成功, 输出内容)
         """
+        readonly = cmd == "wm size"
+        if not readonly and (
+            not re.fullmatch(r"input text [\w.@%+,-]{1,256}", cmd) or not self._can_input()
+        ):
+            return False, "未授权的 ADB 命令"
         try:
             output = self.device_serial.shell(cmd)
             return True, output if output else ""
@@ -468,8 +490,10 @@ class ADBTool:
             BrokenPipeError,
             RuntimeError,
             OSError,
-            adbutils.AdbError,
+            self._adb_error,
         ) as e:
+            if not readonly:
+                return False, "输入结果未知，不重发"
             logger.warning(f"shell 执行失败，尝试重连: {e}")
             if self._reconnect():
                 try:
@@ -479,7 +503,7 @@ class ADBTool:
                     ConnectionError,
                     RuntimeError,
                     OSError,
-                    adbutils.AdbError,
+                    self._adb_error,
                 ) as e2:
                     logger.error(f"重连后执行仍失败: {e2}")
                     return False, f"重连后仍失败: {e2}"
@@ -507,17 +531,17 @@ class ADBTool:
 
         try:
             # 使用CREATE_NO_WINDOW标志避免弹出控制台窗口
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo = None
+            if os.name == "nt":
+                startupinfo = subprocess.STARTUPINFO()
+                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
 
             # 获取设备序列号
             serial = self.get_device_name(self.device_serial)
             # 构建连接命令
-            cmd = f"{self.adb_path} connect {serial}"
+            cmd = [self.adb_path, "connect", serial]
             # 执行连接命令
-            subprocess.run(
-                cmd, shell=True, capture_output=True, timeout=5, startupinfo=startupinfo
-            )
+            subprocess.run(cmd, capture_output=True, timeout=5, startupinfo=startupinfo)
             self._connected = True
             return True
         except (OSError, subprocess.SubprocessError) as e:
@@ -540,6 +564,8 @@ class ADBTool:
         返回值：
             Tuple[bool, Union[str, bytes]]: (是否成功, 输出内容)
         """
+        if command != "exec-out screencap -p":
+            return False, b"" if binary else ""
         # 先确保设备已连接
         if not self._ensure_connected():
             error_msg = "Device not connected"
@@ -549,16 +575,17 @@ class ADBTool:
             # 获取设备序列号
             serial = self.get_device_name(self.device_serial)
             # 构建完整命令
-            full_cmd = f"{self.adb_path} -s {serial} {command}"
+            full_cmd = [self.adb_path, "-s", serial, *command.split()]
 
             # 使用CREATE_NO_WINDOW避免弹出控制台窗口
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo = None
+            if os.name == "nt":
+                startupinfo = subprocess.STARTUPINFO()
+                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
 
             # 执行命令
             result = subprocess.run(
                 full_cmd,
-                shell=True,
                 capture_output=True,
                 timeout=timeout,
                 startupinfo=startupinfo,
@@ -569,16 +596,8 @@ class ADBTool:
                 stdout = result.stdout if result.stdout else b""
                 stderr = result.stderr if result.stderr else b""
             else:
-                stdout = (
-                    result.stdout.decode("utf-8", errors="ignore")
-                    if result.stdout
-                    else ""
-                )
-                stderr = (
-                    result.stderr.decode("utf-8", errors="ignore")
-                    if result.stderr
-                    else ""
-                )
+                stdout = result.stdout.decode("utf-8", errors="ignore") if result.stdout else ""
+                stderr = result.stderr.decode("utf-8", errors="ignore") if result.stderr else ""
 
             # 检查命令执行结果
             if result.returncode == 0:
@@ -607,6 +626,8 @@ class ADBTool:
         返回值：
             bool: 点击成功返回True，失败返回False
         """
+        if not self._can_input():
+            return False
         # 检查冷却时间
         now = time.time()
         if now - self.last_click_time < self.click_cooldown:
@@ -642,12 +663,12 @@ class ADBTool:
         返回值：
             bool: 滑动成功返回True，失败返回False
         """
+        if not self._can_input():
+            return False
         # 记录滑动日志
         logger.debug(f"滑动 ({x1}, {y1}) -> ({x2}, {y2})")
         # 通过持久 shell 滑动
-        self._shell_cmd(
-            f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(duration)}"
-        )
+        self._shell_cmd(f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(duration)}")
         return True
 
     def long_press(self, x: int, y: int, duration: int = 1000) -> bool:
@@ -680,9 +701,11 @@ class ADBTool:
         返回值：
             bool: 发送成功返回True，失败返回False
         """
+        if not self._can_input():
+            return False
         logger.debug(f"按键 {keycode}")
         # 通过持久 shell 发送按键
-        self._shell_cmd(f"input keyevent {keycode}")
+        self._shell_cmd(f"input keyevent {int(keycode)}")
         return True
 
     def text(self, text: str) -> bool:
@@ -698,22 +721,22 @@ class ADBTool:
         返回值：
             bool: 输入成功返回True，失败返回False
         """
-        logger.debug(f"输入文本: {text}")
+        if not self._can_input():
+            return False
+        logger.debug("请求文本输入")
         # 替换空格为%s（ADB文本输入的特殊转义）
         text = text.replace(" ", "%s")
         # 执行文本输入命令（通过adbutils长连接）
-        success, output = self._shell(f'input text "{text}"')
+        success, output = self._shell(f"input text {text}")
 
         if success:
-            logger.debug(f"✓ 输入成功")
+            logger.debug("✓ 输入成功")
             return True
         else:
             logger.error(f"输入失败: {output}")
             return False
 
-    def screenshot(
-        self, save_path: Optional[str] = None, use_scrcpy: bool = True
-    ) -> Optional[bytes]:
+    def screenshot(self, save_path: Optional[str] = None, use_scrcpy: bool = True) -> Optional[bytes]:
         """
         截图
 
@@ -751,28 +774,22 @@ class ADBTool:
 
                     # 如果指定了保存路径，保存到文件
                     if save_path:
-                        with open(save_path, "wb") as f:
-                            f.write(img_bytes)
+                        Path(save_path).write_bytes(img_bytes)
                         return None
                     return img_bytes
-            except (AttributeError, RuntimeError, OSError) as e:
-                # FrameManager失败，回退到ADB方式
+            except (AttributeError, RuntimeError, OSError, ImportError):
                 pass
 
         if use_scrcpy and frame_source_mode == "scrcpy":
-            logger.debug("scrcpy 强制帧源未取得截图，跳过 ADB screencap 回退")
             return None
 
-        # 回退到ADB screencap命令
+        success, output = self._run_adb("exec-out screencap -p", binary=True)
+        if not success:
+            return None
         if save_path:
-            logger.debug(f"截图保存到: {save_path}")
-            success, output = self._run_adb(f"shell screencap -p > {save_path}")
-            return None if success else None
-        else:
-            logger.debug(f"截图")
-            # 使用exec-out直接获取二进制数据，避免字符串转换
-            success, output = self._run_adb("exec-out screencap -p", binary=True)
-            return output if success and isinstance(output, bytes) else None
+            Path(save_path).write_bytes(output)
+            return None
+        return output
 
     def get_resolution(self) -> Optional[Tuple[int, int]]:
         """
@@ -824,6 +841,8 @@ class ADBTool:
         参数说明：
             device_serial: 设备序列号
         """
+        self.close()
+        self._persistent_shell = None
         self.device_serial = self.adb.device(device_serial)
         logger.info(f"设置设备: {device_serial}")
 
@@ -831,9 +850,7 @@ class ADBTool:
 # ===== 便捷函数（保持向后兼容） =====
 
 
-def tap(
-    x: int, y: int, device_serial: Optional[str] = None, delay: float = 0.1
-) -> bool:
+def tap(x: int, y: int, device_serial: Optional[str] = None, delay: float = 0.1) -> bool:
     """
     快速点击（便捷函数）
 

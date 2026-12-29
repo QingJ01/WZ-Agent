@@ -13,6 +13,7 @@ Scrcpy视频流工具模块
 
 # 导入操作系统接口模块
 import os
+from pathlib import Path
 import subprocess
 
 # 导入系统相关模块
@@ -35,9 +36,6 @@ from adbutils import AdbDevice, AdbError, Network
 
 # av库中的CodecContext，用于视频解码
 from av.codec import CodecContext
-
-# 导入av库，用于设置libav日志级别
-import av
 
 # 本地模块导入
 # 导入ADB工具基类
@@ -71,9 +69,7 @@ logger = get_logger(__name__)
 _scrcpy_client_class = cast(Any, scrcpy.Client)
 _original_stream_loop = getattr(_scrcpy_client_class, "_Client__stream_loop")
 _original_deploy_server = getattr(_scrcpy_client_class, "_Client__deploy_server")
-_original_init_server_connection = getattr(
-    _scrcpy_client_class, "_Client__init_server_connection"
-)
+_original_init_server_connection = getattr(_scrcpy_client_class, "_Client__init_server_connection")
 
 
 @lru_cache(maxsize=1)
@@ -110,23 +106,20 @@ def _should_use_local_scrcpy_server() -> bool:
     if mode in {"python", "bundled", "legacy"}:
         return False
     if mode not in {"auto", "local", "official"}:
-        logger.warning(
-            f"未知 WZRY_SCRCPY_SERVER_MODE={mode!r}，按 auto 处理"
-        )
+        logger.warning(f"未知 WZRY_SCRCPY_SERVER_MODE={mode!r}，按 auto 处理")
 
     if os.path.isfile(LOCAL_SCRCPY_SERVER_PATH):
         return True
 
     if mode in {"local", "official"}:
-        raise FileNotFoundError(
-            f"未找到本地 scrcpy-server: {LOCAL_SCRCPY_SERVER_PATH}"
-        )
+        raise FileNotFoundError(f"未找到本地 scrcpy-server: {LOCAL_SCRCPY_SERVER_PATH}")
     return False
 
 
 def _configure_local_scrcpy_server(client: Any, use_local_server: bool) -> None:
     """Attach local-server options to a scrcpy.Client instance."""
     setattr(client, "_wzry_use_local_scrcpy_server", use_local_server)
+    setattr(client, "_wzry_control_enabled", False)
     if not use_local_server:
         return
     setattr(client, "_wzry_local_scrcpy_server_path", LOCAL_SCRCPY_SERVER_PATH)
@@ -215,30 +208,47 @@ def _patched_stream_loop(self) -> None:
 
 
 def _patched_deploy_server(self) -> None:
-    """Deploy either scrcpy-client's bundled server or the local official server."""
-    if not getattr(self, "_wzry_use_local_scrcpy_server", False):
+    """Our clients request video only unless the selected writer needs control."""
+    if not hasattr(self, "_wzry_use_local_scrcpy_server"):
         return _original_deploy_server(self)
-
-    server_path = getattr(self, "_wzry_local_scrcpy_server_path")
-    server_version = getattr(self, "_wzry_local_scrcpy_server_version", "3.3.4")
-    self.device.push(server_path, "/data/local/tmp/scrcpy-server.jar")
-
+    local = self._wzry_use_local_scrcpy_server
+    control = getattr(self, "_wzry_control_enabled", False)
+    if local:
+        path = self._wzry_local_scrcpy_server_path
+        version = self._wzry_local_scrcpy_server_version
+        target = "/data/local/tmp/scrcpy-server.jar"
+        codec = ["raw_stream=true", "audio=false", "video_codec=h264", f"video_bit_rate={self.bitrate}"]
+    else:
+        # The Python client's unmodified v1.24 deployment always opens a control socket.
+        name = "scrcpy-server-v1.24.jar"
+        path = str(Path(scrcpy.__file__).with_name(name))
+        version = "1.24"
+        target = "/data/local/tmp/" + name
+        codec = [
+            "send_frame_meta=false",
+            "send_device_meta=false",
+            "send_dummy_byte=false",
+            f"bit_rate={self.bitrate}",
+            f"lock_video_orientation={self.lock_screen_orientation}",
+        ]
+    self.device.push(path, target)
     commands = [
-        "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
+        f"CLASSPATH={target}",
         "app_process",
         "/",
         "com.genymobile.scrcpy.Server",
-        server_version,
+        version,
         "log_level=info",
         "tunnel_forward=true",
-        "audio=false",
-        "control=true",
+        "power_on=false",
+        "stay_awake=false",
+        "show_touches=false",
+        "clipboard_autosync=false",
         "cleanup=false",
-        "raw_stream=true",
-        "video_codec=h264",
+        "control=true" if control else "control=false",
         f"max_size={self.max_width}",
         f"max_fps={self.max_fps}",
-        f"video_bit_rate={self.bitrate}",
+        *codec,
     ]
     self._Client__server_stream = self.device.shell(commands, stream=True)
 
@@ -249,9 +259,7 @@ def _connect_scrcpy_socket(device: Any, timeout_ms: int):
             return device.create_connection(Network.LOCAL_ABSTRACT, "scrcpy")
         except AdbError:
             time.sleep(0.1)
-    raise ConnectionError(
-        f"Failed to connect local scrcpy-server after {timeout_ms / 1000:.1f} seconds"
-    )
+    raise ConnectionError(f"Failed to connect local scrcpy-server after {timeout_ms / 1000:.1f} seconds")
 
 
 def _patched_init_server_connection(self) -> None:
@@ -261,12 +269,16 @@ def _patched_init_server_connection(self) -> None:
     Official scrcpy 3.x with raw_stream=true sends raw H.264 immediately, without
     the dummy byte, device name and resolution header used by scrcpy-server v1.24.
     """
-    if not getattr(self, "_wzry_use_local_scrcpy_server", False):
+    if not hasattr(self, "_wzry_use_local_scrcpy_server"):
         return _original_init_server_connection(self)
 
     timeout_ms = int(getattr(self, "connection_timeout", 3000) or 3000)
     self._Client__video_socket = _connect_scrcpy_socket(self.device, timeout_ms)
-    self.control_socket = _connect_scrcpy_socket(self.device, timeout_ms)
+    self.control_socket = (
+        _connect_scrcpy_socket(self.device, timeout_ms)
+        if getattr(self, "_wzry_control_enabled", False)
+        else None
+    )
     self.device_name = getattr(self.device, "serial", None) or "Android"
     self.resolution = None
     self._Client__video_socket.setblocking(False)
@@ -328,12 +340,6 @@ class DummyStderr:
         """刷新方法（空实现，满足文件接口要求）"""
         pass
 
-
-# 仅在非调试模式下启用错误过滤
-# 如果设置了DEBUG环境变量，则不过滤错误（便于调试）
-if not os.environ.get("DEBUG"):
-    # 将stderr替换为自定义的过滤类
-    sys.stderr = DummyStderr()
 
 # 导入模拟器管理器（可选依赖）
 try:
@@ -401,9 +407,7 @@ class ScrcpyTool(ADBTool):
                 return
             window_finder = EmulatorWindowFinder()
             # 查找窗口并检查分辨率
-            hwnd, title, rect, emu_type = window_finder.find_window(
-                check_resolution=True
-            )
+            hwnd, title, rect, emu_type = window_finder.find_window(check_resolution=True)
             # 记录检查通过日志
             logger.info(f"[ScrcpyTool] ✓ 窗口检查通过: {title}")
         except Exception as e:  # EmulatorWindowFinder 可能抛出多种异常

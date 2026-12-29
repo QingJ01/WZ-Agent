@@ -1,0 +1,6 @@
+# The adb screenshot backend only needs the platform-tools adb executable.
+# These additional packages support the Python scrcpy client and legacy ADBTool.
+# Install scrcpy-client separately with --no-deps. See docs/INSTALLATION.md.
+setuptools<81
+adbutils==0.14.1
+av==17.0.1

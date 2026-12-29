@@ -9,7 +9,6 @@ import types
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
 
 from wzry_ai.app.services import GameServices
 
@@ -39,8 +38,8 @@ def test_services_uses_resource_resolver_from_temp_cwd(tmp_path, monkeypatch):
     with (
         patch("wzry_ai.app.services.init_emulator"),
         patch("wzry_ai.app.services.cv2"),
-        patch("wzry_ai.app.services.ClickExecutor"),
-        patch("wzry_ai.app.services.GameStateDetector"),
+        patch("wzry_ai.game_manager.ClickExecutor"),
+        patch("wzry_ai.game_manager.GameStateDetector"),
     ):
         services = GameServices(adb_device="test_device")
 
@@ -52,9 +51,7 @@ def test_services_uses_resource_resolver_from_temp_cwd(tmp_path, monkeypatch):
     assert Path(matcher.template_folder) == tmp_path / "resolved_templates"
 
 
-def test_model1_astar_follow_uses_resource_resolver_from_temp_cwd(
-    tmp_path, monkeypatch
-):
+def test_model1_astar_follow_uses_resource_resolver_from_temp_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     from wzry_ai.utils import resource_resolver as resource_resolver_module
 
@@ -105,8 +102,5 @@ def test_model1_astar_follow_uses_resource_resolver_from_temp_cwd(
 
     assert calls == [("map_grid.txt",)]
     assert module.map_grid_path is not None
-    assert (
-        Path(module.map_grid_path).resolve()
-        == (tmp_path / "resolved_map_grid.txt").resolve()
-    )
+    assert Path(module.map_grid_path).resolve() == (tmp_path / "resolved_map_grid.txt").resolve()
     assert module.obstacle_map.shape == (module.GRID_SIZE, module.GRID_SIZE)

@@ -14,4 +14,6 @@ def env_flag(name: str, *, default: bool = False) -> bool:
 
 def is_ai_control_enabled() -> bool:
     """Return whether runtime is allowed to send gameplay control inputs."""
-    return env_flag("WZRY_AI_CONTROL_ENABLED", default=True)
+    from wzry_ai.control.permissions import permitted
+
+    return permitted("battle") or permitted("maintenance")

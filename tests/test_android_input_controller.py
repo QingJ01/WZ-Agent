@@ -3,6 +3,19 @@
 from __future__ import annotations
 
 import struct
+from types import SimpleNamespace
+
+import pytest
+
+from wzry_ai.control.permissions import Gate, RunOptions
+
+
+@pytest.fixture(autouse=True)
+def authorize_fake_input(monkeypatch):
+    monkeypatch.setenv("WZRY_ADB_DEVICE", "serial")
+    with Gate(RunOptions("execute", "serial", frozenset({"battle"}))).authorize("battle"):
+        yield
+
 
 import wzry_ai.utils.keyboard_controller as keyboard_controller
 from wzry_ai.utils.keyboard_controller import (
@@ -200,7 +213,6 @@ def test_android_touch_controller_resumes_motion_after_tap(monkeypatch):
 
 
 def test_scrcpy_touch_controller_taps_mapped_key():
-    import scrcpy
 
     events = []
 
@@ -209,6 +221,7 @@ def test_scrcpy_touch_controller_taps_mapped_key():
             events.append((x, y, action, touch_id))
 
     class FakeClient:
+        device = SimpleNamespace(serial="serial")
         control = FakeControl()
 
     controller = ScrcpyTouchController(
@@ -220,13 +233,12 @@ def test_scrcpy_touch_controller_taps_mapped_key():
     controller.tap("space", duration=0)
 
     assert events == [
-        (2184, 864, scrcpy.ACTION_DOWN, 2),
-        (2184, 864, scrcpy.ACTION_UP, 2),
+        (2184, 864, 0, 2),
+        (2184, 864, 1, 2),
     ]
 
 
 def test_scrcpy_touch_controller_uses_default_tap_duration(monkeypatch):
-    import scrcpy
 
     events = []
     sleeps = []
@@ -236,6 +248,7 @@ def test_scrcpy_touch_controller_uses_default_tap_duration(monkeypatch):
             events.append((x, y, action, touch_id))
 
     class FakeClient:
+        device = SimpleNamespace(serial="serial")
         control = FakeControl()
 
     monkeypatch.setattr(keyboard_controller.random, "uniform", lambda _a, _b: 0.05)
@@ -254,14 +267,13 @@ def test_scrcpy_touch_controller_uses_default_tap_duration(monkeypatch):
     controller.tap("q")
 
     assert events == [
-        (1812, 934, scrcpy.ACTION_DOWN, 2),
-        (1812, 934, scrcpy.ACTION_UP, 2),
+        (1812, 934, 0, 2),
+        (1812, 934, 1, 2),
     ]
     assert sleeps == [0.05]
 
 
 def test_scrcpy_touch_controller_keeps_motion_touch_held():
-    import scrcpy
 
     events = []
 
@@ -270,6 +282,7 @@ def test_scrcpy_touch_controller_keeps_motion_touch_held():
             events.append((x, y, action, touch_id))
 
     class FakeClient:
+        device = SimpleNamespace(serial="serial")
         control = FakeControl()
 
     controller = ScrcpyTouchController(
@@ -285,8 +298,8 @@ def test_scrcpy_touch_controller_keeps_motion_touch_held():
     assert first_sent is True
     assert still_holding is True
     assert events == [
-        (360, 885, scrcpy.ACTION_DOWN, 1),
-        (468, 885, scrcpy.ACTION_MOVE, 1),
+        (360, 885, 0, 1),
+        (468, 885, 2, 1),
     ]
 
 
@@ -295,6 +308,7 @@ def test_scrcpy_touch_controller_uses_client_resolution_by_default(monkeypatch):
     monkeypatch.delenv("WZRY_SCRCPY_TOUCH_SIZE", raising=False)
 
     class FakeClient:
+        device = SimpleNamespace(serial="serial")
         resolution = (1920, 864)
 
     controller = ScrcpyTouchController(
@@ -307,7 +321,6 @@ def test_scrcpy_touch_controller_uses_client_resolution_by_default(monkeypatch):
 
 
 def test_scrcpy_touch_controller_uses_scrcpy_3_touch_packet_for_local_server():
-    import scrcpy
 
     packets = []
 
@@ -331,6 +344,8 @@ def test_scrcpy_touch_controller_uses_scrcpy_3_touch_packet_for_local_server():
             raise AssertionError("local scrcpy-server must not use legacy touch()")
 
     class FakeClient:
+        device = SimpleNamespace(serial="serial")
+
         def __init__(self):
             self._wzry_use_local_scrcpy_server = True
             self.resolution = (1920, 864)
@@ -353,7 +368,7 @@ def test_scrcpy_touch_controller_uses_scrcpy_3_touch_packet_for_local_server():
 
     assert struct.unpack(">BBQiiHHHII", packets[0]) == (
         2,
-        scrcpy.ACTION_DOWN,
+        0,
         2,
         expected_x,
         expected_y,
@@ -365,7 +380,7 @@ def test_scrcpy_touch_controller_uses_scrcpy_3_touch_packet_for_local_server():
     )
     assert struct.unpack(">BBQiiHHHII", packets[1]) == (
         2,
-        scrcpy.ACTION_UP,
+        1,
         2,
         expected_x,
         expected_y,
@@ -387,6 +402,8 @@ def test_scrcpy_touch_controller_ignores_control_socket_disconnect():
             self.parent = parent
 
     class FakeClient:
+        device = SimpleNamespace(serial="serial")
+
         def __init__(self):
             self._wzry_use_local_scrcpy_server = True
             self.resolution = (1920, 864)
@@ -404,7 +421,6 @@ def test_scrcpy_touch_controller_ignores_control_socket_disconnect():
 
 
 def test_scrcpy_touch_controller_taps_without_releasing_movement():
-    import scrcpy
 
     events = []
 
@@ -413,6 +429,7 @@ def test_scrcpy_touch_controller_taps_without_releasing_movement():
             events.append((x, y, action, touch_id))
 
     class FakeClient:
+        device = SimpleNamespace(serial="serial")
         control = FakeControl()
         resolution = (2400, 1080)
 
@@ -427,15 +444,14 @@ def test_scrcpy_touch_controller_taps_without_releasing_movement():
     controller.tap("q", duration=0)
 
     assert events == [
-        (360, 885, scrcpy.ACTION_DOWN, 1),
-        (468, 885, scrcpy.ACTION_MOVE, 1),
-        (1812, 934, scrcpy.ACTION_DOWN, 2),
-        (1812, 934, scrcpy.ACTION_UP, 2),
+        (360, 885, 0, 1),
+        (468, 885, 2, 1),
+        (1812, 934, 0, 2),
+        (1812, 934, 1, 2),
     ]
 
 
 def test_scrcpy_touch_controller_can_send_move_heartbeat(monkeypatch):
-    import scrcpy
 
     monkeypatch.setenv("WZRY_SCRCPY_MOVE_HEARTBEAT_MS", "0")
     events = []
@@ -445,6 +461,7 @@ def test_scrcpy_touch_controller_can_send_move_heartbeat(monkeypatch):
             events.append((x, y, action, touch_id))
 
     class FakeClient:
+        device = SimpleNamespace(serial="serial")
         control = FakeControl()
         resolution = (2400, 1080)
 
@@ -459,7 +476,7 @@ def test_scrcpy_touch_controller_can_send_move_heartbeat(monkeypatch):
     controller.pump_once()
 
     assert events == [
-        (360, 885, scrcpy.ACTION_DOWN, 1),
-        (468, 885, scrcpy.ACTION_MOVE, 1),
-        (468, 885, scrcpy.ACTION_MOVE, 1),
+        (360, 885, 0, 1),
+        (468, 885, 2, 1),
+        (468, 885, 2, 1),
     ]

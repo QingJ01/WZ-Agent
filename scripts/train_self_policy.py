@@ -15,11 +15,11 @@ for candidate in (str(REPO_ROOT), str(SRC_ROOT)):
     if candidate not in sys.path:
         sys.path.insert(0, candidate)
 
-from scripts.train_human_policy import (
+from wzry_ai.learning.trainer import train
+from wzry_ai.learning.human_policy import (
     ACTION_TO_INDEX,
     INDEX_TO_ACTION,
     extract_features,
-    train_policy_from_dataset,
 )
 
 
@@ -27,7 +27,7 @@ def load_decision_rows(
     paths: Iterable[str | Path],
     *,
     include_model_actions: bool = False,
-    include_control_disabled_actions: bool = True,
+    include_control_disabled_actions: bool = False,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for path in _iter_jsonl_paths(paths):
@@ -60,20 +60,17 @@ def prepare_dataset(
     paths: Iterable[str | Path],
     *,
     include_model_actions: bool = False,
-    include_control_disabled_actions: bool = True,
+    include_control_disabled_actions: bool = False,
 ) -> tuple[list[list[float]], list[int]]:
-    rows = load_decision_rows(
-        paths,
-        include_model_actions=include_model_actions,
-        include_control_disabled_actions=include_control_disabled_actions,
-    )
-    features = [extract_features(row.get("state") or {}) for row in rows]
-    labels = []
-    for row in rows:
-        action = _action_from_row(row)
-        if action is not None:
-            labels.append(ACTION_TO_INDEX[action])
-    return features, labels
+    if include_model_actions or include_control_disabled_actions:
+        raise ValueError("请用 load_decision_rows 查看模型建议，未执行动作不能作为规则示范")
+    from wzry_ai.learning.samples import audit
+
+    # Retain v1 array conversion for old exports with no source declaration.
+    # The actual trainer requires an explicit rule source and a send receipt for v3.
+    data = audit(paths, sources={"rule", "unknown"}, hero="yao")
+    rows = [s for s in data.samples if s.action in ACTION_TO_INDEX]
+    return [extract_features(s.state) for s in rows], [ACTION_TO_INDEX[s.action] for s in rows]
 
 
 def train_self_policy(
@@ -85,42 +82,26 @@ def train_self_policy(
     min_samples: int = 20,
     min_action_samples: int = 20,
     report_path: str | Path | None = None,
+    reviews=None,
+    manifest=None,
+    seed=42,
     include_model_actions: bool = False,
-    include_control_disabled_actions: bool = True,
+    include_control_disabled_actions: bool = False,
 ) -> Path:
-    features, labels = prepare_dataset(
+    if include_model_actions or include_control_disabled_actions:
+        raise ValueError("模型输出与未发送的建议仅供审核，不能混入规则示范")
+    return train(
         paths,
-        include_model_actions=include_model_actions,
-        include_control_disabled_actions=include_control_disabled_actions,
-    )
-    output_path = Path(output)
-    resolved_report_path = report_path or default_report_path(output_path)
-    report = build_training_report(
-        labels,
-        min_samples=min_samples,
-        min_action_samples=min_action_samples,
-    )
-    write_training_report(report, resolved_report_path)
-    if report["sample_count"] < min_samples:
-        raise RuntimeError(
-            f"not enough self-training rows: {report['sample_count']}/{min_samples}"
-        )
-    return train_policy_from_dataset(
-        features,
-        labels,
-        output=output_path,
+        output,
+        source="rule",
         epochs=epochs,
         lr=lr,
-        report_path=resolved_report_path,
+        min_samples=min_samples,
         min_action_samples=min_action_samples,
-        metadata={
-            "source": "self_decision_records",
-            "min_samples": min_samples,
-            "min_action_samples": min_action_samples,
-            "include_model_actions": include_model_actions,
-            "include_control_disabled_actions": include_control_disabled_actions,
-            "training_report": report,
-        },
+        report_file=report_path,
+        reviews=reviews,
+        manifest=manifest,
+        seed=seed,
     )
 
 
@@ -132,9 +113,7 @@ def build_training_report(
 ) -> dict[str, Any]:
     action_counts = Counter(INDEX_TO_ACTION[label] for label in labels)
     rare_actions = {
-        action: count
-        for action, count in sorted(action_counts.items())
-        if count < min_action_samples
+        action: count for action, count in sorted(action_counts.items()) if count < min_action_samples
     }
     return {
         "source": "self_decision_records",
@@ -167,17 +146,11 @@ def write_training_report(report: dict[str, Any], path: str | Path) -> Path:
 
 
 def _action_from_row(row: dict[str, Any]) -> str | None:
-    saw_explicit_action = False
-    for key in ("executed_action", "selected_action", "fallback_action"):
-        action_payload = row.get(key)
-        if isinstance(action_payload, dict):
-            action = action_payload.get("action")
-            saw_explicit_action = True
-            if isinstance(action, str) and action in ACTION_TO_INDEX:
-                return action
-    if saw_explicit_action:
-        return None
-    return "no_op"
+    key = "selected_action" if row.get("action_source") == "control_disabled" else "executed_action"
+    payload = row.get(key)
+    if isinstance(payload, dict) and payload.get("action") in ACTION_TO_INDEX:
+        return payload["action"]
+    return None
 
 
 def _iter_jsonl_paths(paths: Iterable[str | Path]):
@@ -198,15 +171,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-samples", type=int, default=20)
     parser.add_argument("--min-action-samples", type=int, default=20)
     parser.add_argument("--report")
-    parser.add_argument(
-        "--include-model-actions",
-        action="store_true",
-        help="Include actions generated by a previously loaded policy model.",
-    )
+    parser.add_argument("--reviews")
+    parser.add_argument("--manifest")
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--exclude-control-disabled-actions",
         action="store_true",
-        help="Exclude dry-run rule decisions recorded while AI control was disabled.",
+        help="Compatibility option, now the default.",
     )
     args = parser.parse_args(argv)
 
@@ -219,10 +190,11 @@ def main(argv: list[str] | None = None) -> int:
             min_samples=args.min_samples,
             min_action_samples=args.min_action_samples,
             report_path=args.report,
-            include_model_actions=args.include_model_actions,
-            include_control_disabled_actions=not args.exclude_control_disabled_actions,
+            reviews=args.reviews,
+            manifest=args.manifest,
+            seed=args.seed,
         )
-    except RuntimeError as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         print(str(exc))
         return 1
     print(f"saved {output}")

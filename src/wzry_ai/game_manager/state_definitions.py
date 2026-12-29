@@ -218,7 +218,6 @@ STATE_SIGNATURES = {
         primary_templates=["game_lobby"],  # 检测游戏大厅主界面
         exclude_templates=[
             "canyon_match",
-            "ranking",
             "select_hero",
             "match_confirm",
         ],  # 添加 match_confirm
@@ -233,13 +232,6 @@ STATE_SIGNATURES = {
         required_confidence=get_confidence("rest"),  # 从配置读取置信度
         group="anti_addiction",
         description="防沉迷弹窗 - 需要点击确认",
-    ),
-    # 防沉迷冷却状态特征：无主要模板，通过逻辑判断
-    GameState.HEALTH_COOLDOWN: StateSignature(
-        primary_templates=[],  # 无主要检测模板
-        exclude_templates=[],  # 无排除模板
-        group="anti_addiction",
-        description="防沉迷冷却中 - 等待15分钟",
     ),
     # ========== 对战模式流程 ==========
     # 对战模式选择界面特征
@@ -441,7 +433,7 @@ STATE_SIGNATURES = {
     ),
     # 返回房间特征
     GameState.RETURN_TO_ROOM: StateSignature(
-        primary_templates=["return_room", "Match_Statistics"],  # 检测返回按钮
+        primary_templates=["return_to_the_room", "return_room"],  # 检测返回按钮
         exclude_templates=["continue"],  # 排除继续按钮
         required_confidence=0.7,
         group="settlement",

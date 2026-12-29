@@ -8,6 +8,7 @@ import queue
 import subprocess
 import sys
 import threading
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping, Optional
@@ -91,7 +92,7 @@ UI_TEXT = {
         "refresh_devices": "刷新 ADB 设备",
         "clear_log": "清空日志",
         "record_human_demo": "启用示范数据采集",
-        "show_debug_windows": "显示 EVE / EVE Check 调试窗口",
+        "show_debug_windows": "显示本机叠加预览窗口",
         "show_minimap_preview": "启用 GUI 小地图预览",
         "enable_ai_control": "启用 AI 自动操作",
         "open_demo_folder": "打开示范数据目录",
@@ -130,7 +131,7 @@ UI_TEXT = {
         "epochs_positive": "训练轮数必须大于 0。",
         "training_start_failed": "训练启动失败",
         "model_file_missing": "模型权重文件不存在",
-        "human_policy_confidence_invalid": "策略接管置信度阈值必须是 0 到 1 之间的小数。",
+        "human_policy_confidence_invalid": "策略接管置信度阈值必须是 0.5 到 1 之间的小数。",
         "frame_source_invalid": "视觉帧源模式必须是 scrcpy、auto 或 adb。",
         "scrcpy_timeout_invalid": "scrcpy 首帧超时必须是 1 到 30 秒之间的数字。",
         "training_selection_applied": "已切换到策略模型训练",
@@ -183,9 +184,21 @@ class RuntimeLaunchConfig:
     touch_raw_size: str = ""
     touch_raw_transform: str = "identity"
     debug_windows_enabled: bool = False
-    minimap_preview_enabled: bool = True
+    minimap_preview_enabled: bool = False
     minimap_preview_path: str = ""
     ai_control_enabled: bool = False
+    control_scopes: str = "battle"
+    events_enabled: bool = False
+    icons_enabled: bool = True
+    layout_path: str = ""
+    live_preview: bool = False
+    practice: bool = False
+    heroes: str = "yao,caiwenji,mingshiyin"
+    map_dir: str = ""
+    map_id: str = ""
+    buy_template: str = ""
+    policy_registry: str = ""
+    policy_actions: str = ""
     decision_recording_enabled: bool = False
     decision_record_dir: str = "logs/decision_records"
     model1_weights: str = ""
@@ -205,6 +218,8 @@ class TrainingLaunchConfig:
     epochs: int
     repo_root: Path
     source: str = "human_demo"
+    reviews: Path | None = None
+    manifest: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -290,13 +305,8 @@ def choose_default_device(
         for device in devices:
             if device.serial == serial:
                 return device
-        if not is_local_tcp_serial(serial):
-            return None
-
-    for device in devices:
-        if not is_local_tcp_serial(device.serial):
-            return device
-    return devices[0]
+        return None
+    return devices[0] if len(devices) == 1 else None
 
 
 def build_gui_default_settings(
@@ -334,7 +344,7 @@ def build_gui_default_settings(
     decision_recording_enabled = _env_flag(
         env_map,
         "WZRY_DECISION_RECORDING",
-        default=True,
+        default=False,
     )
     human_policy_enabled = _env_flag(
         env_map,
@@ -387,6 +397,17 @@ def _jsonl_file_has_trainable_row(
                     continue
                 if not isinstance(row, dict):
                     continue
+                if row.get("schema_version") == 3 and row.get("kind") == "header":
+                    expected = {1: "execute", 2: "demo"}.get(schema_version)
+                    if expected and row.get("mode") != expected:
+                        return False
+                    from wzry_ai.learning.samples import has_trace_example
+
+                    try:
+                        source = {"execute": "rule", "demo": "human"}.get(row.get("mode"))
+                        return bool(source and has_trace_example(path, source))
+                    except (TypeError, ValueError, KeyError):
+                        return False
                 if schema_version is not None and row.get("schema_version") != schema_version:
                     continue
                 if _row_is_trainable_policy_sample(row):
@@ -405,18 +426,12 @@ def _row_is_trainable_policy_sample(row: Mapping[str, object]) -> bool:
         return _canonical_policy_action(action_payload.get("action")) in _POLICY_ACTION_NAMES
 
     if schema_version == 1:
-        if str(row.get("action_source", "")).lower() == "model":
-            return False
-        saw_explicit_action = False
-        for key in ("executed_action", "selected_action", "fallback_action"):
-            action_payload = row.get(key)
-            if isinstance(action_payload, Mapping):
-                saw_explicit_action = True
-                if _canonical_policy_action(action_payload.get("action")) in _POLICY_ACTION_NAMES:
-                    return True
-        if saw_explicit_action:
-            return False
-        return isinstance(row.get("state"), Mapping)
+        action = row.get("executed_action")
+        return (
+            row.get("action_source") == "rule"
+            and isinstance(action, Mapping)
+            and _canonical_policy_action(action.get("action")) in _POLICY_ACTION_NAMES
+        )
 
     return False
 
@@ -456,13 +471,40 @@ def build_runtime_environment(
     env = _build_repo_environment(config.repo_root, base_env=base_env)
     resolved_mode = resolve_runtime_mode(config.mode, config.adb_serial)
     frame_source_mode = _normalize_frame_source_mode(config.frame_source_mode)
+    # Session choices never inherit a previous grant, layout, registry or preview channel.
+    for key in (
+        "WZRY_SESSION_COMMANDS",
+        "WZRY_SESSION_STATUS",
+        "WZRY_LIVE_PREVIEW",
+        "WZRY_LAYOUT",
+        "WZRY_MAP_DIR",
+        "WZRY_MAP_ID",
+        "WZRY_BUY_TEMPLATE",
+        "WZRY_TOUCH_SIZE",
+        "WZRY_TOUCH_RAW_SIZE",
+        "WZRY_POLICY_REGISTRY",
+        "WZRY_INPUT_MODE",
+    ):
+        env.pop(key, None)
+    for key, value in (
+        ("WZRY_LAYOUT", config.layout_path),
+        ("WZRY_MAP_DIR", config.map_dir),
+        ("WZRY_MAP_ID", config.map_id),
+        ("WZRY_BUY_TEMPLATE", config.buy_template),
+        ("WZRY_POLICY_REGISTRY", config.policy_registry),
+    ):
+        if value:
+            env[key] = value
+    env["WZRY_POLICY_ACTIONS"] = config.policy_actions if config.human_policy_enabled else ""
+    env["WZRY_ICONS_ENABLED"] = "1" if config.icons_enabled else "0"
+    env["WZRY_PRACTICE_CONFIRMED"] = "1" if config.practice else "0"
+    env["WZRY_EVENT_REACTIONS"] = "0"
+    env["WZRY_HEROES"] = config.heroes
     env["WZRY_DEVICE_MODE"] = resolved_mode
     env["WZRY_FRAME_SOURCE"] = frame_source_mode
-    env["WZRY_SCRCPY_FIRST_FRAME_TIMEOUT"] = (
-        config.scrcpy_first_frame_timeout or "10.0"
-    )
+    env["WZRY_SCRCPY_FIRST_FRAME_TIMEOUT"] = config.scrcpy_first_frame_timeout or "10.0"
     if resolved_mode == "android":
-        env["WZRY_INPUT_MODE"] = "scrcpy" if frame_source_mode == "scrcpy" else "adb"
+        env["WZRY_INPUT_MODE"] = frame_source_mode
     env["WZRY_HUMAN_DEMO_ENABLED"] = "1" if config.human_demo_enabled else "0"
     env["WZRY_HUMAN_DEMO_SOURCE"] = _resolve_human_demo_source(
         config.human_demo_source,
@@ -472,11 +514,14 @@ def build_runtime_environment(
     env["WZRY_TOUCH_RAW_TRANSFORM"] = config.touch_raw_transform or "identity"
     env["WZRY_DEBUG_WINDOWS"] = "1" if config.debug_windows_enabled else "0"
     env["WZRY_GUI_MINIMAP_PREVIEW"] = "1" if config.minimap_preview_enabled else "0"
-    env["WZRY_GUI_MINIMAP_PATH"] = (
-        config.minimap_preview_path
-        or str(Path(config.repo_root) / "logs" / "gui_preview" / "minimap.png")
+    env["WZRY_GUI_MINIMAP_PATH"] = config.minimap_preview_path or str(
+        Path(config.repo_root) / "logs" / "gui_preview" / "minimap.png"
     )
-    env["WZRY_AI_CONTROL_ENABLED"] = "1" if config.ai_control_enabled else "0"
+    execute = config.ai_control_enabled and not config.human_demo_enabled
+    env["WZRY_RUN_MODE"] = "demo" if config.human_demo_enabled else "execute" if execute else "observe"
+    env["WZRY_CONTROL_SCOPES"] = config.control_scopes if execute else ""
+    env["WZRY_AI_CONTROL_ENABLED"] = "1" if execute else "0"
+    env["WZRY_EVENTS_ENABLED"] = "1" if config.events_enabled else "0"
     env["WZRY_DECISION_RECORDING"] = "1" if config.decision_recording_enabled else "0"
     env["WZRY_DECISION_RECORD_DIR"] = str(
         _resolve_config_path(
@@ -500,8 +545,7 @@ def build_runtime_environment(
 
     if config.adb_path:
         env["WZRY_ADB_PATH"] = config.adb_path
-    if config.adb_serial:
-        env["WZRY_ADB_DEVICE"] = config.adb_serial
+    env["WZRY_ADB_DEVICE"] = config.adb_serial
 
     return env
 
@@ -516,28 +560,68 @@ def build_training_environment(
 
 
 def validate_runtime_config(config: RuntimeLaunchConfig) -> str | None:
-    if _normalize_frame_source_mode(config.frame_source_mode) != (
-        config.frame_source_mode or "scrcpy"
-    ).strip().lower():
+    if (
+        _normalize_frame_source_mode(config.frame_source_mode)
+        != (config.frame_source_mode or "scrcpy").strip().lower()
+    ):
         return UI_TEXT["logs"]["frame_source_invalid"]
 
     try:
         first_frame_timeout = float(config.scrcpy_first_frame_timeout or "10.0")
     except ValueError:
         return UI_TEXT["logs"]["scrcpy_timeout_invalid"]
-    if first_frame_timeout < 1.0 or first_frame_timeout > 30.0:
+    if not 1.0 <= first_frame_timeout <= 30.0:
         return UI_TEXT["logs"]["scrcpy_timeout_invalid"]
 
+    from wzry_ai.config.model_manifest import verify_model
+    from wzry_ai.control.permissions import RunOptions
+
+    if config.ai_control_enabled and config.human_demo_enabled:
+        return "人工示范不能同时开启设备控制"
+    try:
+        RunOptions.from_env(build_runtime_environment(config, base_env={}))
+    except ValueError as exc:
+        return str(exc)
+    if not config.adb_serial.strip():
+        return "请明确选择一台可用设备"
+    if config.ai_control_enabled and not config.layout_path:
+        return "执行前请在校准页保存或加载布局"
+    try:
+        from .operator import verify_layout
+        from wzry_ai.game_manager.practice_flow import PracticeFlow
+        from wzry_ai.runtime.layout import Layout
+
+        PracticeFlow([s.strip() for s in config.heroes.split(",")])
+        if config.layout_path:
+            verify_layout(Layout.load(_resolve_config_path(config.repo_root, config.layout_path)))
+        if config.map_dir:
+            from wzry_ai.resources.maps import NavigationMap
+
+            NavigationMap.load(
+                _resolve_config_path(config.repo_root, config.map_dir), expected=config.map_id
+            )
+    except (TypeError, ValueError, KeyError, OSError) as exc:
+        return str(exc)
     for label_key, raw_path in (
         ("model1_weights", config.model1_weights),
         ("model2_weights", config.model2_weights),
         ("model3_weights", config.model3_weights),
     ):
+        if label_key == "model3_weights" and not config.events_enabled:
+            continue
         if raw_path and not _resolve_config_path(config.repo_root, raw_path).exists():
             return (
-                f"{UI_TEXT['logs']['model_file_missing']}: "
-                f"{UI_TEXT['labels'][label_key]} - {raw_path}"
+                f"{UI_TEXT['logs']['model_file_missing']}: {UI_TEXT['labels'][label_key]} - {raw_path}"
             )
+
+        if raw_path:
+            role = {"model1_weights": "minimap", "model2_weights": "health", "model3_weights": "events"}[
+                label_key
+            ]
+            try:
+                verify_model(role, _resolve_config_path(config.repo_root, raw_path))
+            except (ValueError, OSError) as exc:
+                return str(exc)
 
     if not config.human_policy_enabled:
         return None
@@ -546,9 +630,15 @@ def validate_runtime_config(config: RuntimeLaunchConfig) -> str | None:
         confidence = float(config.human_policy_confidence or "0.80")
     except ValueError:
         return UI_TEXT["logs"]["human_policy_confidence_invalid"]
-    if confidence < 0.0 or confidence > 1.0:
+    if not 0.5 <= confidence <= 1.0:
         return UI_TEXT["logs"]["human_policy_confidence_invalid"]
 
+    if config.policy_registry:
+        if not (
+            _resolve_config_path(config.repo_root, config.policy_registry) / "current.json"
+        ).is_file():
+            return "请先在版本页登记候选"
+        return None
     policy_path = config.human_policy_path or "models/human_policy.pt"
     if not _resolve_config_path(config.repo_root, policy_path).exists():
         return (
@@ -581,9 +671,7 @@ def _build_repo_environment(
     if local_scrcpy_dir.is_dir():
         current_path = env.get("PATH", "")
         current_parts = [
-            os.path.normcase(os.path.abspath(part))
-            for part in current_path.split(os.pathsep)
-            if part
+            os.path.normcase(os.path.abspath(part)) for part in current_path.split(os.pathsep) if part
         ]
         normalized_scrcpy_dir = os.path.normcase(os.path.abspath(local_scrcpy_dir))
         if normalized_scrcpy_dir not in current_parts:
@@ -595,9 +683,7 @@ def _build_repo_environment(
     src_path = str(Path(repo_root) / "src")
     existing_pythonpath = env.get("PYTHONPATH")
     env["PYTHONPATH"] = (
-        src_path
-        if not existing_pythonpath
-        else src_path + os.pathsep + existing_pythonpath
+        src_path if not existing_pythonpath else src_path + os.pathsep + existing_pythonpath
     )
     env["PYTHONIOENCODING"] = "utf-8:replace"
     env["PYTHONUTF8"] = "1"
@@ -626,11 +712,7 @@ def build_training_command(
     python_executable: str = sys.executable,
 ) -> list[str]:
     """Build the command used to train the human policy."""
-    script_name = (
-        "train_self_policy.py"
-        if config.source == "self_decision"
-        else "train_human_policy.py"
-    )
+    script_name = "train_self_policy.py" if config.source == "self_decision" else "train_human_policy.py"
     return [
         python_executable,
         str(Path(config.repo_root) / "scripts" / script_name),
@@ -639,13 +721,13 @@ def build_training_command(
         str(config.output_path),
         "--epochs",
         str(max(1, int(config.epochs))),
+        *(["--reviews", str(config.reviews)] if config.reviews else []),
+        *(["--manifest", str(config.manifest)] if config.manifest else []),
     ]
 
 
 def validate_training_config(config: TrainingLaunchConfig) -> str | None:
-    selected_source = (
-        config.source if config.source in {"human_demo", "self_decision"} else "human_demo"
-    )
+    selected_source = config.source if config.source in {"human_demo", "self_decision"} else "human_demo"
     dataset_hint = _training_source_from_dataset_path(config.dataset_path)
     output_hint = _training_source_from_output_path(config.output_path)
 
@@ -720,11 +802,7 @@ def _training_source_from_output_path(path: str | Path) -> str | None:
 
 
 def _normalized_path_parts(path: str | Path) -> list[str]:
-    return [
-        part
-        for part in str(path).replace("\\", "/").lower().split("/")
-        if part
-    ]
+    return [part for part in str(path).replace("\\", "/").lower().split("/") if part]
 
 
 def default_training_report_path(output_path: str | Path) -> Path:
@@ -780,10 +858,7 @@ def build_training_report_summary(report: Mapping[str, object]) -> list[str]:
             key=lambda item: item[1],
             reverse=True,
         )[:5]
-        lines.append(
-            "动作分布Top5: "
-            + ", ".join(f"{action}={count}" for action, count in top_actions)
-        )
+        lines.append("动作分布Top5: " + ", ".join(f"{action}={count}" for action, count in top_actions))
 
     missing_actions = report.get("missing_actions")
     if isinstance(missing_actions, list) and missing_actions:
@@ -793,19 +868,14 @@ def build_training_report_summary(report: Mapping[str, object]) -> list[str]:
     if isinstance(rare_actions, Mapping) and rare_actions:
         lines.append(
             "样本过少: "
-            + ", ".join(
-                f"{action}={_safe_int(count)}" for action, count in rare_actions.items()
-            )
+            + ", ".join(f"{action}={_safe_int(count)}" for action, count in rare_actions.items())
         )
 
     unsupported_actions = report.get("runtime_unsupported_actions")
     if isinstance(unsupported_actions, Mapping) and unsupported_actions:
         lines.append(
             "当前运行时不直接执行: "
-            + ", ".join(
-                f"{action}={_safe_int(count)}"
-                for action, count in unsupported_actions.items()
-            )
+            + ", ".join(f"{action}={_safe_int(count)}" for action, count in unsupported_actions.items())
         )
 
     data_quality = report.get("data_quality")
@@ -818,12 +888,20 @@ def build_training_report_summary(report: Mapping[str, object]) -> list[str]:
             if isinstance(bad_actions, Mapping) and bad_actions:
                 lines.append(
                     "越界动作: "
-                    + ", ".join(
-                        f"{action}={_safe_int(count)}"
-                        for action, count in bad_actions.items()
-                    )
+                    + ", ".join(f"{action}={_safe_int(count)}" for action, count in bad_actions.items())
                 )
 
+    if report.get("schema_version") == 3:
+        lines.append("按局分区 · " + str(report.get("partition", {}).get("samples", {})))
+        for role, display in (("rule", "规则"), ("raw", "原始预测"), ("effective", "仲裁后")):
+            stat = report.get("comparison", {}).get(role)
+            if stat:
+                lines.append(
+                    f"{display} · 宏 F1 {_format_percent(stat.get('macro_f1'))} · "
+                    f"保命遗漏 {stat['survival_misses']}/{stat['survival_events']} · 误放 {stat['false_casts']}"
+                )
+        if not report.get("eligible"):
+            lines.append("仅可对照 · " + ", ".join(report.get("exclusions", [])))
     runtime_report_error = validate_policy_training_report_for_runtime(report)
     if runtime_report_error is not None:
         lines.append(f"模型不可启用: {runtime_report_error}")
@@ -887,6 +965,27 @@ class RuntimeProcessController:
 
         command = build_runtime_command(config)
         env = build_runtime_environment(config)
+        folder = Path(config.repo_root) / "logs" / "gui_preview"
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = uuid.uuid4().hex
+        self.commands = folder / f"{stem}.cmd"
+        self.status = folder / f"{stem}.json"
+        self.preview = folder / f"{stem}.jpg" if config.live_preview else None
+        env.update(WZRY_SESSION_COMMANDS=str(self.commands), WZRY_SESSION_STATUS=str(self.status))
+        temp_files = [self.commands, self.status, self.status.with_suffix(".pending")]
+        if self.preview:
+            env["WZRY_LIVE_PREVIEW"] = str(self.preview)
+            temp_files.extend((self.preview, folder / f"{stem}.tmp.jpg"))
+        # A per-run file avoids displaying a previous device's last frame.
+        self.minimap = None
+        if config.minimap_preview_enabled and config.minimap_preview_path:
+            self.minimap = Path(config.minimap_preview_path)
+            if not self.minimap.is_absolute():
+                self.minimap = Path(config.repo_root) / self.minimap
+        elif config.minimap_preview_enabled:
+            self.minimap = folder / f"{stem}.minimap.png"
+            env["WZRY_GUI_MINIMAP_PATH"] = str(self.minimap)
+            temp_files.extend((self.minimap, folder / f"{stem}.minimap.tmp.png"))
         self._put_log(f"{UI_TEXT['logs']['starting_runtime']}: {' '.join(command)}")
         self._process = subprocess.Popen(
             command,
@@ -902,6 +1001,7 @@ class RuntimeProcessController:
         )
         self._reader_thread = threading.Thread(
             target=self._read_output,
+            args=(self._process, tuple(temp_files)),
             daemon=True,
             name="RuntimeOutputReader",
         )
@@ -913,29 +1013,50 @@ class RuntimeProcessController:
             return
 
         self._put_log(UI_TEXT["logs"]["stopping_runtime"])
-        process.terminate()
         try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self._put_log(UI_TEXT["logs"]["runtime_kill"])
-            process.kill()
-            process.wait(timeout=5)
+            self.send("stop")
+            process.wait(timeout=4)
+            return
+        except (subprocess.TimeoutExpired, OSError):
+            self._put_log("有序退出超时或通信中断。输入释放未确认，需检查设备。")
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self._put_log(UI_TEXT["logs"]["runtime_kill"])
+                process.kill()
+                process.wait(timeout=3)
+
+    def send(self, command):
+        from .session import Commands
+
+        if not self.is_running:
+            return False
+        Commands(self.commands).send(command)
+        return True
 
     def poll_exit(self) -> Optional[int]:
         if self._process is None:
             return None
         return self._process.poll()
 
-    def _read_output(self) -> None:
-        process = self._process
-        if process is None or process.stdout is None:
-            return
-
-        for line in process.stdout:
-            self._put_log(line.rstrip())
-
-        exit_code = process.wait()
-        self._put_log(f"{UI_TEXT['logs']['runtime_exit']}: {exit_code}")
+    def _read_output(self, process, temp_files) -> None:
+        try:
+            if process.stdout is not None:
+                for line in process.stdout:
+                    self._put_log(line.rstrip())
+        finally:
+            exit_code = process.wait()
+            # Only remove this process's generated IPC files. A user-specified
+            # calibration, a recorded trace and explicit exports are untouched.
+            for path in temp_files:
+                if path:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        self._put_log("本次会话的临时预览清理失败，请检查 logs/gui_preview")
+            self._put_log(f"{UI_TEXT['logs']['runtime_exit']}: {exit_code}")
 
     def _put_log(self, message: str) -> None:
         self.log_queue.put(message)
@@ -1053,14 +1174,12 @@ class GuiLauncherApp:
 
         try:
             from wzry_ai.config import (
-                ADB_DEVICE_SERIAL,
                 ADB_PATH,
                 DEVICE_MODE,
                 LOCAL_SCRCPY_ADB_PATH,
             )
         except ImportError:
             ADB_PATH = "adb"
-            ADB_DEVICE_SERIAL = ""
             DEVICE_MODE = "auto"
             LOCAL_SCRCPY_ADB_PATH = ""
 
@@ -1073,10 +1192,10 @@ class GuiLauncherApp:
         )
         self.mode_var = tk.StringVar(value=self._mode_label(initial_mode))
         self.adb_path_var = tk.StringVar(value=adb_default)
-        self.serial_var = tk.StringVar(value=ADB_DEVICE_SERIAL)
+        self.serial_var = tk.StringVar(value=os.environ.get("WZRY_ADB_DEVICE", ""))
         self.frame_source_var = tk.StringVar(
             value=self._frame_source_label(
-                _normalize_frame_source_mode(os.environ.get("WZRY_FRAME_SOURCE", "scrcpy"))
+                _normalize_frame_source_mode(os.environ.get("WZRY_FRAME_SOURCE", "auto"))
             )
         )
         self.scrcpy_timeout_var = tk.StringVar(
@@ -1085,23 +1204,17 @@ class GuiLauncherApp:
         self.human_demo_enabled_var = tk.BooleanVar(value=False)
         self.human_demo_source_var = tk.StringVar(value=self._source_label("auto"))
         self.demo_dir_var = tk.StringVar(value="logs/human_demos")
-        self.decision_recording_enabled_var = tk.BooleanVar(
-            value=defaults.decision_recording_enabled
-        )
+        self.decision_recording_enabled_var = tk.BooleanVar(value=defaults.decision_recording_enabled)
         self.decision_record_dir_var = tk.StringVar(value=defaults.decision_record_dir)
-        self.touch_size_var = tk.StringVar(value=os.environ.get("WZRY_TOUCH_SIZE", "2400x1080"))
+        self.touch_size_var = tk.StringVar(value=os.environ.get("WZRY_TOUCH_SIZE", ""))
         self.touch_raw_size_var = tk.StringVar(value=os.environ.get("WZRY_TOUCH_RAW_SIZE", ""))
         self.touch_raw_transform_var = tk.StringVar(
             value=os.environ.get("WZRY_TOUCH_RAW_TRANSFORM", "identity")
         )
         self.debug_windows_enabled_var = tk.BooleanVar(value=False)
-        self.minimap_preview_enabled_var = tk.BooleanVar(value=True)
-        self.minimap_preview_path_var = tk.StringVar(
-            value=str(self.repo_root / "logs" / "gui_preview" / "minimap.png")
-        )
-        self.ai_control_enabled_var = tk.BooleanVar(
-            value=_env_flag(os.environ, "WZRY_AI_CONTROL_ENABLED", default=False)
-        )
+        self.minimap_preview_enabled_var = tk.BooleanVar(value=False)
+        self.minimap_preview_path_var = tk.StringVar(value="")
+        self.ai_control_enabled_var = tk.BooleanVar(value=False)
         self.training_dataset_var = tk.StringVar(value=defaults.training_dataset)
         self.training_source_var = tk.StringVar(
             value=self._training_source_label(defaults.training_source)
@@ -1111,9 +1224,7 @@ class GuiLauncherApp:
         self.model1_weights_var = tk.StringVar(value=str(self.repo_root / "models" / "best_perfect.pt"))
         self.model2_weights_var = tk.StringVar(value=str(self.repo_root / "models" / "WZRY-health.pt"))
         self.model3_weights_var = tk.StringVar(value=str(self.repo_root / "models" / "wzry.pt"))
-        self.human_policy_enabled_var = tk.BooleanVar(
-            value=defaults.human_policy_enabled
-        )
+        self.human_policy_enabled_var = tk.BooleanVar(value=defaults.human_policy_enabled)
         self.human_policy_path_var = tk.StringVar(value=defaults.human_policy_path)
         self.human_policy_confidence_var = tk.StringVar(value="0.80")
         self.status_var = tk.StringVar(value=UI_TEXT["status"]["stopped"])
@@ -1124,12 +1235,13 @@ class GuiLauncherApp:
         self._training_completion_reported = True
 
         root.title(UI_TEXT["title"])
-        root.geometry("1040x760")
-        root.minsize(900, 640)
-
+        root.geometry("1150x790")
+        root.minsize(1000, 700)
+        self._closing = False
+        self._stopping = False
         self._build_layout(scrolledtext)
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._schedule_poll()
-        self.refresh_devices()
 
     def _build_layout(self, scrolledtext_module) -> None:
         from tkinter import filedialog
@@ -1137,11 +1249,9 @@ class GuiLauncherApp:
         self.filedialog = filedialog
         root = self.root
         ttk = self.ttk
-        tk = self.tk
-
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
-        root.rowconfigure(2, weight=1)
+        root.rowconfigure(2, weight=0)
 
         status = ttk.Frame(root)
         status.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 4))
@@ -1149,7 +1259,13 @@ class GuiLauncherApp:
         ttk.Label(status, text=UI_TEXT["status"]["runtime"]).grid(row=0, column=0, sticky="w")
         ttk.Label(status, textvariable=self.status_var).grid(row=0, column=1, sticky="w", padx=(6, 18))
         ttk.Label(status, text=UI_TEXT["status"]["training"]).grid(row=0, column=2, sticky="e")
-        ttk.Label(status, textvariable=self.training_status_var).grid(row=0, column=3, sticky="e", padx=(6, 0))
+        ttk.Label(status, textvariable=self.training_status_var).grid(
+            row=0, column=3, sticky="e", padx=(6, 0)
+        )
+        ttk.Button(status, text="停止会话", command=self.stop_runtime).grid(
+            row=0, column=4, padx=(16, 0)
+        )
+        root.bind("<Escape>", lambda _: self.stop_runtime())
 
         notebook = ttk.Notebook(root)
         notebook.grid(row=1, column=0, sticky="nsew", padx=12, pady=6)
@@ -1160,27 +1276,35 @@ class GuiLauncherApp:
         training_tab = ttk.Frame(notebook)
         models_tab = ttk.Frame(notebook)
         self.training_tab = training_tab
-        notebook.add(runtime_tab, text=UI_TEXT["tabs"]["runtime"])
-        notebook.add(learning_tab, text=UI_TEXT["tabs"]["learning"])
-        notebook.add(training_tab, text=UI_TEXT["tabs"]["training"])
-        notebook.add(models_tab, text=UI_TEXT["tabs"]["models"])
+        from .console import Console
 
-        self._build_runtime_tab(runtime_tab)
-        self._build_learning_tab(learning_tab)
-        self._build_training_tab(training_tab)
-        self._build_models_tab(models_tab)
+        notebook.add(runtime_tab, text="设备预检")
+        self.console = Console(self, notebook)
+        notebook.add(learning_tab, text="采集")
+        notebook.add(training_tab, text="训练")
+        notebook.add(models_tab, text="模型")
+        self.console.add_versions()
+        training_body = self.console.body(training_tab)
+        self.console.training_controls(training_body)
+
+        self._build_runtime_tab(self.console.body(runtime_tab))
+        self._build_learning_tab(self.console.body(learning_tab))
+        self._build_training_tab(training_body)
+        self._build_models_tab(self.console.body(models_tab))
 
         log_frame = ttk.LabelFrame(root, text=UI_TEXT["frames"]["log"])
         log_frame.grid(row=2, column=0, sticky="nsew", padx=12, pady=(4, 12))
         log_frame.columnconfigure(0, weight=1)
         log_frame.rowconfigure(0, weight=1)
-        self.log_text = scrolledtext_module.ScrolledText(log_frame, height=18, wrap="word")
+        self.log_text = scrolledtext_module.ScrolledText(log_frame, height=5, wrap="word")
         self.log_text.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
         self.log_text.configure(state="disabled")
 
         log_actions = ttk.Frame(log_frame)
         log_actions.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
-        ttk.Button(log_actions, text=UI_TEXT["buttons"]["clear_log"], command=self.clear_log).pack(side="left")
+        ttk.Button(log_actions, text=UI_TEXT["buttons"]["clear_log"], command=self.clear_log).pack(
+            side="left"
+        )
 
     def _build_runtime_tab(self, parent) -> None:
         ttk = self.ttk
@@ -1194,7 +1318,9 @@ class GuiLauncherApp:
         settings.grid(row=0, column=0, sticky="nsew", padx=(0, 6), pady=6)
         settings.columnconfigure(1, weight=1)
 
-        ttk.Label(settings, text=UI_TEXT["labels"]["mode"]).grid(row=0, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(settings, text=UI_TEXT["labels"]["mode"]).grid(
+            row=0, column=0, sticky="w", padx=8, pady=6
+        )
         self.mode_combo = ttk.Combobox(
             settings,
             textvariable=self.mode_var,
@@ -1204,7 +1330,9 @@ class GuiLauncherApp:
         )
         self.mode_combo.grid(row=0, column=1, sticky="w", padx=8, pady=6)
 
-        ttk.Label(settings, text=UI_TEXT["labels"]["adb"]).grid(row=1, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(settings, text=UI_TEXT["labels"]["adb"]).grid(
+            row=1, column=0, sticky="w", padx=8, pady=6
+        )
         ttk.Entry(settings, textvariable=self.adb_path_var).grid(
             row=1, column=1, sticky="ew", padx=8, pady=6
         )
@@ -1212,7 +1340,9 @@ class GuiLauncherApp:
             row=1, column=2, sticky="e", padx=8, pady=6
         )
 
-        ttk.Label(settings, text=UI_TEXT["labels"]["serial"]).grid(row=2, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(settings, text=UI_TEXT["labels"]["serial"]).grid(
+            row=2, column=0, sticky="w", padx=8, pady=6
+        )
         ttk.Entry(settings, textvariable=self.serial_var).grid(
             row=2, column=1, sticky="ew", padx=8, pady=6
         )
@@ -1223,9 +1353,7 @@ class GuiLauncherApp:
         self.frame_source_combo = ttk.Combobox(
             settings,
             textvariable=self.frame_source_var,
-            values=tuple(
-                self.FRAME_SOURCE_LABELS[mode] for mode in self.FRAME_SOURCE_MODES
-            ),
+            values=tuple(self.FRAME_SOURCE_LABELS[mode] for mode in self.FRAME_SOURCE_MODES),
             state="readonly",
             width=28,
         )
@@ -1240,8 +1368,12 @@ class GuiLauncherApp:
 
         quick = ttk.Frame(settings)
         quick.grid(row=5, column=0, columnspan=3, sticky="ew", padx=8, pady=6)
-        ttk.Button(quick, text=UI_TEXT["buttons"]["phone_mode"], command=self.use_phone_mode).pack(side="left")
-        ttk.Button(quick, text=UI_TEXT["buttons"]["mumu_mode"], command=self.use_mumu_mode).pack(side="left", padx=8)
+        ttk.Button(quick, text=UI_TEXT["buttons"]["phone_mode"], command=self.use_phone_mode).pack(
+            side="left"
+        )
+        ttk.Button(quick, text=UI_TEXT["buttons"]["mumu_mode"], command=self.use_mumu_mode).pack(
+            side="left", padx=8
+        )
 
         ttk.Checkbutton(
             settings,
@@ -1251,8 +1383,12 @@ class GuiLauncherApp:
 
         actions = ttk.Frame(settings)
         actions.grid(row=7, column=0, columnspan=3, sticky="ew", padx=8, pady=10)
-        ttk.Button(actions, text=UI_TEXT["buttons"]["start_runtime"], command=self.start_runtime).pack(side="left")
-        ttk.Button(actions, text=UI_TEXT["buttons"]["stop_runtime"], command=self.stop_runtime).pack(side="left", padx=8)
+        ttk.Button(actions, text=UI_TEXT["buttons"]["start_runtime"], command=self.start_runtime).pack(
+            side="left"
+        )
+        ttk.Button(actions, text=UI_TEXT["buttons"]["stop_runtime"], command=self.stop_runtime).pack(
+            side="left", padx=8
+        )
 
         devices_frame = ttk.LabelFrame(parent, text=UI_TEXT["frames"]["devices"])
         devices_frame.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=(6, 0), pady=6)
@@ -1263,7 +1399,12 @@ class GuiLauncherApp:
         self.device_list.bind("<<ListboxSelect>>", self.on_device_selected)
         device_actions = ttk.Frame(devices_frame)
         device_actions.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
-        ttk.Button(device_actions, text=UI_TEXT["buttons"]["refresh_devices"], command=self.refresh_devices).pack(side="left")
+        ttk.Button(
+            device_actions, text=UI_TEXT["buttons"]["refresh_devices"], command=self.refresh_devices
+        ).pack(side="left")
+        ttk.Button(device_actions, text="只读预检", command=self.console.probe).pack(side="left", padx=5)
+        ttk.Button(device_actions, text="检查本地资源", command=self.console.check).pack(side="left")
+        self.console.device_controls(settings)
 
         preview_frame = ttk.LabelFrame(devices_frame, text=UI_TEXT["labels"]["minimap_preview"])
         preview_frame.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 8))
@@ -1293,7 +1434,9 @@ class GuiLauncherApp:
             variable=self.decision_recording_enabled_var,
         ).grid(row=1, column=0, columnspan=3, sticky="w", padx=8, pady=6)
 
-        ttk.Label(parent, text=UI_TEXT["labels"]["source"]).grid(row=2, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(parent, text=UI_TEXT["labels"]["source"]).grid(
+            row=2, column=0, sticky="w", padx=8, pady=6
+        )
         self.human_demo_source_combo = ttk.Combobox(
             parent,
             textvariable=self.human_demo_source_var,
@@ -1303,7 +1446,9 @@ class GuiLauncherApp:
         )
         self.human_demo_source_combo.grid(row=2, column=1, sticky="w", padx=8, pady=6)
 
-        ttk.Label(parent, text=UI_TEXT["labels"]["demo_dir"]).grid(row=3, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(parent, text=UI_TEXT["labels"]["demo_dir"]).grid(
+            row=3, column=0, sticky="w", padx=8, pady=6
+        )
         ttk.Entry(parent, textvariable=self.demo_dir_var).grid(
             row=3, column=1, sticky="ew", padx=8, pady=6
         )
@@ -1311,25 +1456,33 @@ class GuiLauncherApp:
             row=3, column=2, sticky="e", padx=8, pady=6
         )
 
-        ttk.Label(parent, text=UI_TEXT["labels"]["decision_record_dir"]).grid(row=4, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(parent, text=UI_TEXT["labels"]["decision_record_dir"]).grid(
+            row=4, column=0, sticky="w", padx=8, pady=6
+        )
         ttk.Entry(parent, textvariable=self.decision_record_dir_var).grid(
             row=4, column=1, sticky="ew", padx=8, pady=6
         )
-        ttk.Button(parent, text=UI_TEXT["buttons"]["browse"], command=self.browse_decision_record_dir).grid(
-            row=4, column=2, sticky="e", padx=8, pady=6
-        )
+        ttk.Button(
+            parent, text=UI_TEXT["buttons"]["browse"], command=self.browse_decision_record_dir
+        ).grid(row=4, column=2, sticky="e", padx=8, pady=6)
 
-        ttk.Label(parent, text=UI_TEXT["labels"]["touch_size"]).grid(row=5, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(parent, text=UI_TEXT["labels"]["touch_size"]).grid(
+            row=5, column=0, sticky="w", padx=8, pady=6
+        )
         ttk.Entry(parent, textvariable=self.touch_size_var, width=22).grid(
             row=5, column=1, sticky="w", padx=8, pady=6
         )
 
-        ttk.Label(parent, text=UI_TEXT["labels"]["raw_touch_size"]).grid(row=6, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(parent, text=UI_TEXT["labels"]["raw_touch_size"]).grid(
+            row=6, column=0, sticky="w", padx=8, pady=6
+        )
         ttk.Entry(parent, textvariable=self.touch_raw_size_var, width=22).grid(
             row=6, column=1, sticky="w", padx=8, pady=6
         )
 
-        ttk.Label(parent, text=UI_TEXT["labels"]["raw_transform"]).grid(row=7, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(parent, text=UI_TEXT["labels"]["raw_transform"]).grid(
+            row=7, column=0, sticky="w", padx=8, pady=6
+        )
         ttk.Combobox(
             parent,
             textvariable=self.touch_raw_transform_var,
@@ -1351,20 +1504,28 @@ class GuiLauncherApp:
 
         actions = ttk.Frame(parent)
         actions.grid(row=10, column=0, columnspan=3, sticky="ew", padx=8, pady=10)
-        ttk.Button(actions, text=UI_TEXT["buttons"]["open_demo_folder"], command=self.open_demo_dir).pack(side="left")
-        ttk.Button(actions, text=UI_TEXT["buttons"]["use_demo_dir_for_training"], command=self.copy_demo_dir_to_training).pack(
-            side="left", padx=8
-        )
-        ttk.Button(actions, text=UI_TEXT["buttons"]["use_decision_dir_for_training"], command=self.copy_decision_dir_to_training).pack(
-            side="left", padx=8
-        )
+        ttk.Button(
+            actions, text=UI_TEXT["buttons"]["open_demo_folder"], command=self.open_demo_dir
+        ).pack(side="left")
+        ttk.Button(
+            actions,
+            text=UI_TEXT["buttons"]["use_demo_dir_for_training"],
+            command=self.copy_demo_dir_to_training,
+        ).pack(side="left", padx=8)
+        ttk.Button(
+            actions,
+            text=UI_TEXT["buttons"]["use_decision_dir_for_training"],
+            command=self.copy_decision_dir_to_training,
+        ).pack(side="left", padx=8)
 
     def _build_training_tab(self, parent) -> None:
         ttk = self.ttk
 
         parent.columnconfigure(1, weight=1)
 
-        ttk.Label(parent, text=UI_TEXT["labels"]["training_source"]).grid(row=0, column=0, sticky="w", padx=8, pady=(10, 6))
+        ttk.Label(parent, text=UI_TEXT["labels"]["training_source"]).grid(
+            row=0, column=0, sticky="w", padx=8, pady=(10, 6)
+        )
         self.training_source_combo = ttk.Combobox(
             parent,
             textvariable=self.training_source_var,
@@ -1375,7 +1536,9 @@ class GuiLauncherApp:
         self.training_source_combo.grid(row=0, column=1, sticky="w", padx=8, pady=(10, 6))
         self.training_source_combo.bind("<<ComboboxSelected>>", self.on_training_source_changed)
 
-        ttk.Label(parent, text=UI_TEXT["labels"]["dataset"]).grid(row=1, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(parent, text=UI_TEXT["labels"]["dataset"]).grid(
+            row=1, column=0, sticky="w", padx=8, pady=6
+        )
         ttk.Entry(parent, textvariable=self.training_dataset_var).grid(
             row=1, column=1, sticky="ew", padx=8, pady=6
         )
@@ -1383,7 +1546,9 @@ class GuiLauncherApp:
             row=1, column=2, sticky="e", padx=8, pady=6
         )
 
-        ttk.Label(parent, text=UI_TEXT["labels"]["output"]).grid(row=2, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(parent, text=UI_TEXT["labels"]["output"]).grid(
+            row=2, column=0, sticky="w", padx=8, pady=6
+        )
         ttk.Entry(parent, textvariable=self.training_output_var).grid(
             row=2, column=1, sticky="ew", padx=8, pady=6
         )
@@ -1391,15 +1556,21 @@ class GuiLauncherApp:
             row=2, column=2, sticky="e", padx=8, pady=6
         )
 
-        ttk.Label(parent, text=UI_TEXT["labels"]["epochs"]).grid(row=3, column=0, sticky="w", padx=8, pady=6)
+        ttk.Label(parent, text=UI_TEXT["labels"]["epochs"]).grid(
+            row=3, column=0, sticky="w", padx=8, pady=6
+        )
         ttk.Entry(parent, textvariable=self.training_epochs_var, width=10).grid(
             row=3, column=1, sticky="w", padx=8, pady=6
         )
 
         actions = ttk.Frame(parent)
         actions.grid(row=4, column=0, columnspan=3, sticky="ew", padx=8, pady=10)
-        ttk.Button(actions, text=UI_TEXT["buttons"]["start_training"], command=self.start_training).pack(side="left")
-        ttk.Button(actions, text=UI_TEXT["buttons"]["stop_training"], command=self.stop_training).pack(side="left", padx=8)
+        ttk.Button(actions, text=UI_TEXT["buttons"]["start_training"], command=self.start_training).pack(
+            side="left"
+        )
+        ttk.Button(actions, text=UI_TEXT["buttons"]["stop_training"], command=self.stop_training).pack(
+            side="left", padx=8
+        )
 
     def _build_models_tab(self, parent) -> None:
         ttk = self.ttk
@@ -1494,8 +1665,6 @@ class GuiLauncherApp:
 
     def use_mumu_mode(self) -> None:
         self.mode_var.set(self._mode_label("mumu"))
-        if not self.serial_var.get().strip():
-            self.serial_var.set("127.0.0.1:7555")
         self.human_demo_source_var.set(self._source_label("windows_keyboard"))
 
     def open_demo_dir(self) -> None:
@@ -1505,7 +1674,7 @@ class GuiLauncherApp:
             if os.name == "nt":
                 os.startfile(str(path))  # type: ignore[attr-defined]
             else:
-                subprocess.Popen(["xdg-open", str(path)])
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
         except Exception as exc:
             self._append_log(f"{UI_TEXT['logs']['open_demo_failed']}: {exc}")
 
@@ -1583,14 +1752,13 @@ class GuiLauncherApp:
     def refresh_devices(self) -> None:
         adb_path = self.adb_path_var.get().strip() or "adb"
         self._append_log(f"{UI_TEXT['logs']['refreshing_devices']}: {adb_path}")
-        try:
-            self.devices, raw = run_adb_devices(adb_path)
-        except Exception as exc:
-            self.devices = []
-            self._append_log(f"{UI_TEXT['logs']['adb_refresh_failed']}: {exc}")
-        else:
-            self._append_log(raw.strip() or UI_TEXT["logs"]["no_adb_output"])
+        self.devices = []
+        self.device_list.delete(0, self.tk.END)
+        self.console.submit("刷新设备", lambda: run_adb_devices(adb_path)[0], self._show_devices)
 
+    def _show_devices(self, devices):
+        self.devices = devices
+        self._append_log(f"已授权设备 {len(devices)} 台。多台设备时请手动选择。")
         self.device_list.delete(0, self.tk.END)
         for device in self.devices:
             self.device_list.insert(self.tk.END, device.display_name)
@@ -1646,9 +1814,9 @@ class GuiLauncherApp:
             minimap_preview_enabled=bool(self.minimap_preview_enabled_var.get()),
             minimap_preview_path=self.minimap_preview_path_var.get().strip(),
             ai_control_enabled=bool(self.ai_control_enabled_var.get()),
+            **self.console.session_options(),
             decision_recording_enabled=bool(self.decision_recording_enabled_var.get()),
-            decision_record_dir=self.decision_record_dir_var.get().strip()
-            or "logs/decision_records",
+            decision_record_dir=self.decision_record_dir_var.get().strip() or "logs/decision_records",
             model1_weights=self.model1_weights_var.get().strip(),
             model2_weights=self.model2_weights_var.get().strip(),
             model3_weights=self.model3_weights_var.get().strip(),
@@ -1667,6 +1835,9 @@ class GuiLauncherApp:
             self._append_log(f"{UI_TEXT['logs']['start_failed']}: {exc}")
             self.status_var.set(UI_TEXT["status"]["stopped"])
         else:
+            self.console.started(config)
+            self.ai_control_enabled_var.set(False)
+            self.console.practice.set(False)
             self.status_var.set(UI_TEXT["status"]["running"])
 
     def _selected_human_demo_source(self) -> str:
@@ -1697,9 +1868,7 @@ class GuiLauncherApp:
         normalized = raw_mode.strip()
         if normalized in self.FRAME_SOURCE_LABELS:
             return normalized
-        label_to_value = {
-            label: value for value, label in self.FRAME_SOURCE_LABELS.items()
-        }
+        label_to_value = {label: value for value, label in self.FRAME_SOURCE_LABELS.items()}
         return label_to_value.get(normalized, "scrcpy")
 
     def _source_label(self, source: str) -> str:
@@ -1719,9 +1888,7 @@ class GuiLauncherApp:
         normalized = raw_source.strip()
         if normalized in self.TRAINING_SOURCE_LABELS:
             return normalized
-        label_to_value = {
-            label: value for value, label in self.TRAINING_SOURCE_LABELS.items()
-        }
+        label_to_value = {label: value for value, label in self.TRAINING_SOURCE_LABELS.items()}
         return label_to_value.get(normalized, "human_demo")
 
     def start_training(self) -> None:
@@ -1750,6 +1917,7 @@ class GuiLauncherApp:
             epochs=epochs,
             repo_root=self.repo_root,
             source=self._training_source_value(self.training_source_var.get()),
+            **(self.console.training_options() if hasattr(self, "console") else {}),
         )
         validation_error = validate_training_config(config)
         if validation_error is not None:
@@ -1777,8 +1945,33 @@ class GuiLauncherApp:
         return self.repo_root / path
 
     def stop_runtime(self) -> None:
-        self.controller.stop()
+        if self._stopping or not self.controller.is_running:
+            return
+        self._stopping = True
+        self.status_var.set("正在释放输入")
+        self.console.submit(
+            "停止会话", self.controller.stop, lambda _: self._stopped(), independent=True
+        )
+
+    def _stopped(self):
+        self._stopping = False
         self.status_var.set(UI_TEXT["status"]["stopped"])
+
+    def close(self):
+        if self._closing:
+            return
+        self._closing = True
+        self.console.shutdown()
+        self.stop_runtime()
+        if self.training_controller.is_running:
+            self.console.submit("停止训练", self.training_controller.stop, independent=True)
+        self._await_close()
+
+    def _await_close(self):
+        if self.controller.is_running or self.training_controller.is_running or self._stopping:
+            self.root.after(100, self._await_close)
+        else:
+            self.root.destroy()
 
     def clear_log(self) -> None:
         self.log_text.configure(state="normal")
@@ -1787,8 +1980,10 @@ class GuiLauncherApp:
 
     def _schedule_poll(self) -> None:
         self._drain_log_queue()
+        self.console.poll()
         self._refresh_minimap_preview()
         if self.controller.poll_exit() is not None and not self.controller.is_running:
+            self._stopping = False
             self.status_var.set(UI_TEXT["status"]["stopped"])
         self._update_training_completion_state()
         self.root.after(200, self._schedule_poll)
@@ -1831,10 +2026,8 @@ class GuiLauncherApp:
         if label is None or not self.minimap_preview_enabled_var.get():
             return
 
-        path = Path(self.minimap_preview_path_var.get().strip())
-        if not path.is_absolute():
-            path = self.repo_root / path
-        if not path.exists():
+        path = getattr(self.controller, "minimap", None)
+        if path is None or not path.exists():
             return
 
         try:
@@ -1847,9 +2040,9 @@ class GuiLauncherApp:
         try:
             from PIL import Image, ImageTk
 
-            image = Image.open(path)
-            image.thumbnail((300, 300))
-            self._minimap_photo = ImageTk.PhotoImage(image)
+            with Image.open(path) as image:
+                image.thumbnail((300, 300))
+                self._minimap_photo = ImageTk.PhotoImage(image)
             label.configure(image=self._minimap_photo, text="")
             self._minimap_preview_mtime = mtime
         except Exception as exc:

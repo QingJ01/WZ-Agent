@@ -133,7 +133,6 @@ import time
 from math import sqrt
 
 # 从queue模块导入Queue和Empty，用于线程间数据传递
-from queue import Queue, Empty
 
 # 从enum模块导入Enum，用于定义枚举类型
 from enum import Enum
@@ -155,18 +154,14 @@ from wzry_ai.skills.hero_skill_logic_base import (
     KEY_LEVEL_1,
     KEY_LEVEL_2,
     KEY_BUY_ITEM,
-    KEY_ATTACK,
     KEY_HEAL,
     KEY_RECOVER,
-    HEAD_TO_FEET_OFFSET_X,
-    HEAD_TO_FEET_OFFSET_Y,
     REDEMPTION_RANGE_X,
     REDEMPTION_RANGE_Y_UP,
     REDEMPTION_RANGE_Y_DOWN,
     HEAL_RANGE_X,
     HEAL_RANGE_Y_UP,
     HEAL_RANGE_Y_DOWN,
-    HEAD_TO_FEET_OFFSET_GENERIC,
 )
 
 # 从基类导入日志记录器
@@ -186,7 +181,6 @@ from wzry_ai.battle.yao_decision_brain import (
 )
 from wzry_ai.learning.human_demo import build_human_demo_runtime_from_env
 from wzry_ai.learning.human_policy import build_human_policy_from_env
-from wzry_ai.utils.frame_manager import get_frame
 from wzry_ai.utils.runtime_flags import is_ai_control_enabled
 
 
@@ -830,7 +824,7 @@ class YaoSkillLogic(HeroSkillLogicBase):
         if skill_policy == "disabled":
             return
 
-        control_enabled = is_ai_control_enabled()
+        control_enabled = is_ai_control_enabled() and bool((self.health_info or {}).get("game_detected"))
 
         if self.paused:
             if control_enabled:
@@ -884,21 +878,7 @@ class YaoSkillLogic(HeroSkillLogicBase):
             return fallback_action
         if prediction.confidence < runtime.confidence_threshold:
             return fallback_action
-        allowed = {
-            "no_op",
-            "stay_attached",
-            "cast_q",
-            "cast_e",
-            "attach_teammate",
-            "cast_f",
-            "cast_active_item",
-            "recover",
-            "basic_attack",
-            "level_ult",
-            "level_1",
-            "level_2",
-            "buy_item",
-        }
+        from wzry_ai.learning.human_policy import RUNTIME_EXECUTABLE_ACTION_NAMES as allowed
         if prediction.action not in allowed:
             return fallback_action
         if self._policy_would_override_protected_rule(prediction.action, fallback_action):
@@ -971,7 +951,7 @@ class YaoSkillLogic(HeroSkillLogicBase):
         team_health = self._filter_team_health(raw_team_health, current_time)
         self.set_moving(is_moving)
 
-        frame = get_frame(timeout=0.02)
+        frame = self.health_info.get("frame")
         if frame is not None:
             yolo_self_detected = raw_self_health is not None or self_health is not None
             self.current_yao_state = self.state_detector.detect(
@@ -1383,8 +1363,6 @@ class YaoSkillLogic(HeroSkillLogicBase):
 
         # 是否允许防御性/治疗技能（治疗术、救赎、恢复）
         allow_defensive = skill_policy in ("aggressive", "defensive", "conservative")
-        # 是否允许大招附身（任何非禁用状态都允许，附身是瑶的核心保命手段）
-        allow_ult = skill_policy != "disabled"
         # 注意：allow_offensive 在数据解包后计算（需要 enemy_health 信息）
 
         if self.paused:
@@ -1404,7 +1382,7 @@ class YaoSkillLogic(HeroSkillLogicBase):
         enemy_health = self.health_info.get("enemy_health", [])
         self_pos = self.health_info.get("self_pos")
         is_moving = self.health_info.get("is_moving", False)
-        frame = get_frame(timeout=0.02)
+        frame = self.health_info.get("frame")
 
         # --- 小地图坐标数据（模态2补充方案） ---
         minimap_data = self.health_info.get("minimap_data")
@@ -1480,7 +1458,7 @@ class YaoSkillLogic(HeroSkillLogicBase):
         # 注意：使用 raw_self_health 而不是过滤后的 self_health，因为过滤会保留历史值
 
         if is_attached or raw_self_health is None:
-            self._log(f"[R] 强制保护: 附身状态，禁止释放大招避免下车")
+            self._log("[R] 强制保护: 附身状态，禁止释放大招避免下车")
         elif not is_deer:
             closest_team = None
             closest_team_dx = None
@@ -1858,8 +1836,6 @@ class YaoSkillLogic(HeroSkillLogicBase):
         def get_health_value(h):
             return h["health"] if isinstance(h, dict) else h
 
-        team_health_values = [get_health_value(h) for h in team_health]
-
         # 统计范围内低血量队友（两种召唤师技能共用的判断逻辑）
         low_hp_count = 0
         in_range_team_health = []
@@ -2035,7 +2011,6 @@ def run(queue):
 
 # 当直接运行此文件时执行的测试代码
 if __name__ == "__main__":
-    from queue import Queue
 
     # 输出测试开始分隔线
     logger.info("=" * 60)

@@ -19,13 +19,11 @@ from typing import Any
 # 第三方库
 import cv2
 import numpy as np
-from ultralytics.models import YOLO
+from wzry_ai.config.model_manifest import load_detector
 
 # 本地模块
 from wzry_ai.config import (
     DEFAULT_REGIONS,
-    FPS,
-    FRAME_TIME,
     MODEL2_CLASS_NAMES,
     MODEL2_CONFIDENCE_THRESHOLD,
     MODEL2_DISPLAY_SCALE,
@@ -35,7 +33,6 @@ from wzry_ai.config import (
 )
 from wzry_ai.utils.frame_manager import get_full_frame
 from wzry_ai.utils.logging_utils import get_logger
-from wzry_ai.utils.utils import get_cuda_device
 
 # 获取模块日志记录器
 logger = get_logger(__name__)
@@ -76,13 +73,15 @@ def clear_entity_cache():
 
 
 # 加载 YOLOv8 模型，自动检测CUDA可用性
-model = YOLO(MODEL2_WEIGHTS)
-device = get_cuda_device()
-if device == "cuda":
-    logger.info("CUDA 可用，使用 GPU 推理")
-else:
-    logger.info("CUDA 不可用，使用 CPU 推理")
-model.to(device)
+model = None
+
+
+def _get_model():
+    global model
+    if model is None:
+        model = load_detector("health", MODEL2_WEIGHTS)
+    return model
+
 
 # 定义常量
 CONFIDENCE_THRESHOLD = MODEL2_CONFIDENCE_THRESHOLD
@@ -143,7 +142,7 @@ class HealthBar:
         self.color = color
         self.label = label
 
-    def calculate_health_percentage(self, roi_hsv, detected_width, debug=False):
+    def calculate_health_percentage(self, roi_hsv, detected_width, debug=False, *, missing=100):
         """
         计算血量百分比
 
@@ -168,7 +167,7 @@ class HealthBar:
         ):
             if debug:
                 logger.debug("[血量计算] ROI 无效，跳过")
-            return 100
+            return missing
 
         hsv_img = roi_hsv
 
@@ -182,18 +181,22 @@ class HealthBar:
             # 单范围模式：直接生成掩码
             mask = cv2.inRange(hsv_img, self.lower_hsv, self.upper_hsv)
 
+        # The thin blue mana strip may be brighter than an ally's health bar.
+        # Keep only bars starting in the upper half. Require left-anchored fill.
+        mask=cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((1,3),np.uint8))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
         # 从所有符合高度条件的轮廓中，选择宽度最大的（最可靠）
         best_w = 0
         best_health = None
         for contour in contours:
-            _, _, w, h = cv2.boundingRect(contour)
-            if (
-                self.target_height - self.height_tolerance
-                <= h
-                <= self.target_height + self.height_tolerance
-            ):
+            x,y,w,h = cv2.boundingRect(contour)
+            if x>max(6,detected_width*.08) or y>mask.shape[0]*.45:
+                continue
+            if w<2 or detected_width<=0 or cv2.countNonZero(mask[y:y+h,x:x+w]) < .42*w*h:
+                continue
+            if (self.target_height - self.height_tolerance <= h
+                    <= self.target_height + self.height_tolerance):
                 if w > best_w:
                     best_w = w
                     best_health = min(100, int((w / detected_width) * 100))
@@ -209,8 +212,8 @@ class HealthBar:
             return best_health
 
         if debug:
-            logger.debug("[血量计算] 未找到符合条件的轮廓，返回100%")
-        return 100
+            logger.debug("[血量计算] 未找到有效的左对齐血量轮廓")
+        return missing
 
     def draw_health_bar(self, image, bbox, health_percentage, yolo_color, opencv_color):
         """
@@ -285,7 +288,7 @@ red_health_bar = HealthBar(
     ],  # 覆盖红色完整 hue 范围
     target_height=13,
     width_tolerance=5,
-    height_tolerance=4,
+    height_tolerance=6,
     color=(0, 0, 255),
     label="Enemy",
 )
@@ -353,7 +356,7 @@ def detect(sct=None, frame=None):
 
     # 使用缩放后的图像进行YOLO检测（使用 ByteTrack 跟踪）
     img_for_yolo = cv2.resize(img, (640, 640))
-    results = model.track(
+    results = _get_model().track(
         img_for_yolo, conf=YOLO_CONF, iou=YOLO_IOU, persist=True, verbose=False
     )
 
