@@ -45,7 +45,7 @@ python scripts/wz.py gui
 
 ## 视觉与录像
 
-默认需要 `models/best_perfect.pt` 和 `models/WZRY-health.pt`。仅 `--events` 另需 `models/wzry.pt`。缺失时直接报告路径，不自动下载。只使用可信来源的本地文件。可通过[环境变量](CONFIGURATION.md)替换路径。允许的模型指纹、标签次序和角色定义在 `src/wzry_ai/config/model_manifest.py`。切勿用重命名方式混用旧版、通用检测或策略权重。
+完整克隆已包含 `models/best_perfect.pt`、`models/WZRY-health.pt` 和可选事件权重 `models/wzry.pt`。安装 `requirements-vision.txt` 后运行下方预检，确认 `models` 中的 `minimap`、`health`、`events` 分别为 387、3、8 类。事件检测默认关闭，权重缺失时程序不会自动下载。只使用可信来源的文件。若旧工作区已有同名自备文件，请先备份到仓库外再拉取更新。可通过[环境变量](CONFIGURATION.md)替换路径。允许的模型指纹、标签次序和角色定义在 [model_manifest.py](../src/wzry_ai/config/model_manifest.py)。
 
 ```sh
 python scripts/wz.py check --events -o logs/preflight.json

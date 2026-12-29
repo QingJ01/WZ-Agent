@@ -7,7 +7,7 @@
 ## 本地文件清理
 
 - [ ] `logs/` 目录未提交
-- [ ] `models/*.pt`、`*.onnx`、`*.engine` 未提交
+- [ ] 仅提交 `models/best_perfect.pt`、`models/WZRY-health.pt`、`models/wzry.pt` 三份视觉权重，指纹与[清单](upgrade/IMPLEMENTATION.md#模型身份)一致。无个人策略模型、`*.onnx`、`*.engine` 等产物
 - [ ] `scrcpy.zip` 未提交
 - [ ] `.env` 未提交
 - [ ] 无个人 ADB 路径、设备序列号、真实日志
@@ -40,7 +40,7 @@ python scripts/wz.py check --offline
 
 ## 练习版额外验收
 
-- [ ] 干净目录不含权重和历史日志，基础依赖完成 `check --offline` 和固定场景
+- [ ] 完整克隆安装视觉依赖后运行 `check --events`，核对三份权重。另用不含权重与历史日志的副本验证基础依赖下的 `check --offline` 和固定场景
 - [ ] 用 `example` 生成三英雄轨迹，重复三次 `replay --require-match` 与 `compare --strict` 无差异
 - [ ] 三个模型、标签顺序、布局、地图和候选策略均能核对指纹。缺失、错版和损坏路径符合预期
 - [ ] 观察、示范与回放均无自动输入。错设备、错身份、旧代次、过期和禁止动作均被拒绝

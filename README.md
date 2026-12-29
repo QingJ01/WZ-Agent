@@ -31,9 +31,10 @@ python scripts/wz.py compare logs/tutorial/practice.jsonl logs/recomputed.jsonl 
 
 ## 接入本地画面
 
-安装 `requirements-vision.txt`，把经核对的本地文件放入 `models/`。小地图为 `best_perfect.pt`，血条为 `WZRY-health.pt`，可选事件为 `wzry.pt`。权重、设备工具、录像和训练样本由使用者自行准备。预检先校验哈希，加载时核对标签次序。参考包内权重的对应关系见[评审](docs/upgrade/REFERENCE_AUDIT.md)。
+普通克隆已包含 [models/](models/) 下的三份视觉权重，合计约 50.4 MiB，无需 Git LFS。默认加载小地图 `best_perfect.pt` 和血条 `WZRY-health.pt`，启用事件检测时再加载 `wzry.pt`。安装视觉依赖后可核对三份文件的哈希，实际加载时还会检查标签次序。详见[模型指纹与来源](docs/upgrade/IMPLEMENTATION.md#模型身份)。设备工具、录像和训练样本需自行准备。
 
 ```sh
+python -m pip install -r requirements-vision.txt
 python scripts/wz.py check --events
 python scripts/wz.py calibrate --video 1920x1080 --touch 1920x1080 -o logs/layout.json
 python scripts/wz.py replay logs/local.mp4 --layout logs/layout.json --events -o logs/detected.jsonl
@@ -45,7 +46,7 @@ python scripts/wz.py replay logs/local.mp4 --layout logs/layout.json --events -o
 
 - 阅读[贡献指南](CONTRIBUTING.md)、[测试说明](tests/README.md)和[发布检查清单](docs/RELEASE_CHECKLIST.md)。
 - 所有运行代码在 `src/wzry_ai/`。根目录和 `scripts/` 只承担启动、兼容及参数转换。
-- 不提交个人设备标识、截图、权重、日志、训练数据、第三方安装包或本地配置。示例输出放在忽略的 `logs/`。
+- 不提交个人设备标识、截图、个人训练权重、日志、训练数据、第三方安装包或本地配置。示例输出放在忽略的 `logs/`。
 - 查看[配置](docs/CONFIGURATION.md)、[学习流程](docs/LEARNING.md)和[排错指南](docs/TROUBLESHOOTING.md)。
 
 ## 许可证

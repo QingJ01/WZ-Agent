@@ -24,6 +24,10 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-test.txt
+      - name: Verify bundled detector checksums without loading models
+        env:
+          PYTHONPATH: src
+        run: python -c "from wzry_ai.config.model_manifest import check_resources; print(check_resources(events=True))"
       - run: python scripts/wz.py check --offline
       - run: python scripts/wz.py example --trace-only -o logs/ci
       - run: python scripts/wz.py replay logs/ci/practice.jsonl --require-match -o logs/ci/replay.jsonl

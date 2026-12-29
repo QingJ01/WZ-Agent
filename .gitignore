@@ -49,6 +49,10 @@ models/*
 *.onnx
 *.engine
 *.safetensors
+# Reviewed runtime detectors only. Keep training outputs private.
+!/models/best_perfect.pt
+!/models/WZRY-health.pt
+!/models/wzry.pt
 *.jsonl
 *.stats.json
 *_split.json
