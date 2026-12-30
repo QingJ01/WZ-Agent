@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
-from wzry_ai.config.hero_profiles import HERO_TARGETS
-
 from time import monotonic
-from .recovery import CRITICAL, HARD, IDENTITY_FAULTS, MAX_FAULTS, MAX_WAIT, Suspension
 
-from wzry_ai.config.keys import ACTION_KEYS, KEY_MOVE_DOWN, KEY_MOVE_LEFT, KEY_MOVE_RIGHT, KEY_MOVE_UP
+from wzry_ai.config.hero_profiles import HERO_TARGETS, PROFILES
+from wzry_ai.config.keys import (
+    ACTION_KEYS,
+    KEY_MOVE_DOWN,
+    KEY_MOVE_LEFT,
+    KEY_MOVE_RIGHT,
+    KEY_MOVE_UP,
+)
+from wzry_ai.detection.attachment import RiderTrack
+from wzry_ai.movement.camera import CameraTrack, camera_actions
 from wzry_ai.runtime.contracts import Receipt
-from .arbiter import valid_shape, arbitrate
-from .aim import verified
+
+from .aim import in_range, uncertain_targets, verified
+from .arbiter import arbitrate, valid_shape
 from .permissions import permitted
+from .recovery import ATTENTION_AFTER, CRITICAL, HARD, IDENTITY_FAULTS, Suspension
 
 
 def _keys(point):
@@ -229,10 +237,14 @@ class Dispatcher:
         self.suspensions = self.recoveries = 0
         self.last_fault = ""
         self.last_at = -1.0
+        self.missing = 0
+        self.rider = RiderTrack((1920 / layout.view[0], 1080 / layout.view[1]))
+        self.camera = CameraTrack(self.rider.scale)
 
     def status(self):
         return {
             "suspended": self.gate.suspended,
+            "attention": bool(self.pause and self.pause.attention),
             "revoked": self.gate.revoked,
             "cause": self.pause.reason if self.pause else self.last_fault,
             "confirmations": self.pause.good if self.pause else 0,
@@ -254,10 +266,7 @@ class Dispatcher:
         else:
             self.pause.good = 0
             self.pause.reason = reason
-            self.pause.faults += 1
         self.gate.suspend()
-        if self.pause.faults >= MAX_FAULTS:
-            self._hard("persistent_" + reason)
 
     @property
     def pending(self):
@@ -313,8 +322,8 @@ class Dispatcher:
 
     def tick(self, now=None):
         now = monotonic() if now is None else now
-        if self.pause and now - self.pause.started > MAX_WAIT:
-            self._hard("recovery_timeout")
+        if self.pause and now - self.pause.started >= ATTENTION_AFTER:
+            self.pause.attention = True
         if self.gate.revoked:
             return self._release()
         released = None
@@ -327,6 +336,23 @@ class Dispatcher:
     def stop(self):
         self.gate.revoke()
         return self._release()
+
+    @staticmethod
+    def _overlap_skill(i, obs, witness):
+        if i.action not in {"cast_q", "cast_e"} or i.source != "rule":
+            return False
+        button = i.action[-1]
+        ranges = PROFILES["yao"].attached_ranges[button]
+        x, y = witness.anchor
+        excluded = uncertain_targets(obs)
+        return obs.signals.get(button) == "ready" and any(
+            b.team == "enemy"
+            and b.point not in excluded
+            and b.hp != 0
+            and b.confidence >= 0.9
+            and in_range((b.x - x, b.y - y), ranges)
+            for b in obs.bars
+        )
 
     def _invalid(self, obs, d):
         if self.gate.revoked:
@@ -341,6 +367,21 @@ class Dispatcher:
             return "out_of_order"
         if self.layout.fingerprint != obs.layout:
             return "layout_changed"
+        if d.stage != "in_game" or d.blocked not in {"", "unknown_ui", "ui_skipped", "no_identity",
+                                                    "rider_occluded", "confirming_identity"}:
+            self.camera.clear()
+        else:
+            self.camera.observe(obs)
+        if d.stage == "in_game" and d.blocked in {
+            "no_identity", "rider_occluded", "unknown_ui", "ui_skipped"
+        }:
+            self.rider.observe(obs)
+        elif (
+            d.blocked not in ("", "unknown_ui", "ui_skipped")
+            or obs.ui.blocked
+            or d.stage != "in_game"
+        ):
+            self.rider.clear()
         if d.blocked or obs.ui.blocked:
             return d.blocked or obs.ui.blocked
         if d.stage != obs.ui.state or not obs.fresh("ui", 350):
@@ -366,7 +407,30 @@ class Dispatcher:
                 if obs.fresh("minimap")
                 else []
             )
-            if found != [key] or self.hero and self.hero != key:
+            witness = self.rider.observe(obs)
+            if d.world.get("camera"):
+                if key != "yao" or key != self.hero or d.episode != self.episode or witness:
+                    return "identity_changed"
+                if self.pause:
+                    return "recovering"
+                aim = self.layout.aim_radius > 0 and getattr(self.transport, "backend", "") == "scrcpy"
+                camera = camera_actions(obs, self.camera, aim, rider=self.rider)
+                if camera is None:
+                    return "no_identity"
+                if any(i not in camera[1] for i in d.accepted) or any(
+                    d.world.get(k) != camera[0][k] for k in ("entities", "protect")
+                ):
+                    return "invalid_action"
+            elif d.world.get("overlap") or witness:
+                if key != self.hero or key != "yao" or d.episode != self.episode:
+                    return "identity_changed"
+                if not witness:
+                    return "unverified_overlap"
+                if witness.missing != d.world.get("overlap") or not all(
+                    self._overlap_skill(i, obs, witness) for i in d.accepted
+                ):
+                    return "invalid_action" if d.accepted else "no_identity"
+            elif found != [key] or self.hero and self.hero != key:
                 return "identity_changed"
             if self.episode is not None and d.episode < self.episode:
                 return "old_episode"
@@ -378,7 +442,11 @@ class Dispatcher:
             except (ImportError, AttributeError, KeyError, ValueError):
                 return "strategy_unavailable"
         else:
-            from wzry_ai.game_manager.practice_flow import TARGETS, PRACTICE_ONLY, SETTLEMENT
+            from wzry_ai.game_manager.practice_flow import (
+                PRACTICE_ONLY,
+                SETTLEMENT,
+                TARGETS,
+            )
 
             if d.stage in {"hall", "battle_room"} | SETTLEMENT:
                 self.hero = ""
@@ -432,7 +500,27 @@ class Dispatcher:
                 if any(now >= obs.at + i.ttl_ms / 1000 for i in d.accepted)
                 else "out_of_order"
             )
-        if reason in IDENTITY_FAULTS:
+        # A missing portrait can also leave Vision without enough evidence to
+        # classify the game UI. All such frames release contacts immediately.
+        lost = reason == "no_identity" or (
+            d.stage == "in_game"
+            and reason in {"unknown_ui", "ui_skipped"}
+            and not any(m.team == "self" and m.confidence >= 0.8 for m in obs.minimap)
+            and not self.rider.transitioning(obs.at)
+        )
+        self.missing = self.missing + 1 if lost else 0
+        if (
+            reason in IDENTITY_FAULTS
+            and not self.hero
+            and not d.accepted
+            and d.stage == "in_game"
+            and not self.pause
+            and d.world.get("practice") is True
+        ):
+            # Still waiting for a first identity. There is no previously
+            # authorized hero to restore or to transfer to a different player.
+            return reason
+        if reason in IDENTITY_FAULTS or (self.hero and self.missing >= 2):
             # Only an explicitly blocked, actionless inference can be transient.
             # Never accept a proposal whose identity disagrees with the frame.
             if (
@@ -455,7 +543,10 @@ class Dispatcher:
             self._hard("recovery_context_changed")
             return "recovery_context_changed"
         if any(obs.status.get(k) in {"error", "unavailable"} for k in CRITICAL):
-            self._suspend("perception_error", d, now)
+            # Don't bind a recovery to a fictitious episode before the first
+            # identity lock. A later first grant still requires normal checks.
+            if self.hero or d.episode or d.accepted or self.pause:
+                self._suspend("perception_error", d, now)
             return "perception_error"
         if reason:
             if self.pause:
@@ -465,6 +556,9 @@ class Dispatcher:
             self._suspend("expired", d, now)
             return "expired"
         if self.pause:
+            if d.world.get("overlap"):
+                self.pause.good = 0
+                return "recovering"
             if not self.pause.confirm(obs, d, now):
                 return "recovering"
             self.pause = None
@@ -518,6 +612,8 @@ class Dispatcher:
                             if not self.transport.send(i):
                                 raise OSError("设备未接受请求")
                             result, reason = "sent", "ok"
+                            if i.action == "attach_teammate":
+                                self.rider.sent(obs, d, i.target)
                             if i.action == "move":
                                 self.lease = until
                             elif i.scope != self.pending and (

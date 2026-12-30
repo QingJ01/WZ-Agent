@@ -75,7 +75,9 @@ class HealthHistory:
                     rates[e.id] = round(rate, 4)
                 # Keep major changes and bursts immediately visible to lifesaving rules.
                 before = self.filtered[e.id]
-                if abs(raw - before) < 6:
+                if abs(raw - before) < 6 and not (
+                    e.team == "self" and raw < RETREAT_HP_THRESHOLD <= before
+                ):
                     hp = round(0.45 * raw + 0.55 * before, 3)
             self.filtered[e.id] = hp
             rows.append((now, raw))
@@ -96,15 +98,19 @@ class ThreatMemory:
     """Recent enemy uncertainty can veto a recall, never authorize a skill."""
 
     lifetime = 6.0
-    speed = 22.0  # minimap pixels/second, diagnostic prior until calibrated
+    # Rounded median displacement of visible enemies in practice clips.
+    # This is an uncertainty estimate, not a bound on hero movement.
+    speed = 9.0  # pixels per second in the 360 x 380 minimap
 
     def __init__(self, scale):
         self.scale = scale
         self.history = {}
+        self.candidates = {}
         self.missing = []
 
     def update(self, me, enemies, now):
         observed = set()
+        candidates = {}
         for enemy in enemies:
             name = enemy.key or enemy.id
             if enemy.hp == 0:
@@ -115,8 +121,17 @@ class ThreatMemory:
                 dx, dy = delta(me, enemy, self.scale)
                 p = (me.map[0] + dx / self.scale[0], me.map[1] + dy / self.scale[1])
             if p:
-                self.history[name] = Sighting(p, now)
-                observed.add(name)
+                track = Sighting(p, now)
+                prior = self.candidates.get(name)
+                candidates[name] = track
+                # Close contact immediately vetoes recall. A distant one-frame
+                # identity swap cannot invent a second moving threat.
+                if dist(me.map, p) <= SAFE_DISTANCE_FOR_RECALL / min(self.scale) or (
+                    prior and 0 < now - prior.at <= 0.5 and dist(p, prior.position) <= 16
+                ):
+                    self.history[name] = track
+                    observed.add(name)
+        self.candidates = candidates
         self.missing = []
         for key, item in list(self.history.items()):
             elapsed = now - item.at

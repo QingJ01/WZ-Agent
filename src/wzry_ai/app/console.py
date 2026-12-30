@@ -523,6 +523,8 @@ class Console(ReviewPanels, ReplayPanel):
                 control = data.get("control", {})
                 if control.get("suspended"):
                     mode = f"已松手，恢复确认 {control['confirmations']}/3"
+                    if control.get("attention"):
+                        mode += " · 已等待 30 秒，请检查画面"
                     reason = control["cause"]
                 if data["revoked"]:
                     mode = "控制已撤销"

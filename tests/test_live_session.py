@@ -202,3 +202,11 @@ def test_preview_switches_in_one_slot_and_never_enables_input(tmp_path, monkeypa
     assert list(tmp_path.iterdir()) == [slot] and not log.calls
     assert not svc.gate.options.scopes
     svc.cleanup()
+
+
+def test_operator_stop_distinct_from_settlement(tmp_path):
+    svc, log, session, trace = make(tmp_path)
+    session.commands.send("stop")
+    report = session.run(max_frames=1)
+    assert report["finish_reason"] == "操作员停止控制"
+    assert not log.calls and session.writer.gate.revoked

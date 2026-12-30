@@ -22,8 +22,7 @@ HARD = {
 }
 CRITICAL = ("ui", "minimap", "health", "arena")
 CONFIRM = 3
-MAX_FAULTS = 3
-MAX_WAIT = 2.5
+ATTENTION_AFTER = 30.0
 
 
 @dataclass
@@ -34,7 +33,7 @@ class Suspension:
     episode: int
     hero: str
     good: int = 0
-    faults: int = 1
+    attention: bool = False
 
     def matches(self, d):
         return (
@@ -66,6 +65,5 @@ class Suspension:
         ):
             self.good = 0
             return False
-        self.faults = 0
         self.good += 1
         return self.good >= CONFIRM

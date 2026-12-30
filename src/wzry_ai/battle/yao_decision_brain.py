@@ -80,7 +80,7 @@ class YaoDecisionBrain:
     stability over repeated damage button presses.
     """
 
-    def decide(self, state: YaoDecisionState) -> YaoDecision:
+    def decide(self, state: YaoDecisionState, *, mobile_cover=False) -> YaoDecision:
         policy = self._effective_policy(state)
         if policy == "disabled":
             return YaoDecision(actions=())
@@ -122,8 +122,9 @@ class YaoDecisionBrain:
                 )
             )
 
-        if not is_deer and self._allow_offensive(state, policy):
-            self._add_offensive_actions(state, actions)
+        peel = mobile_cover and state.is_stable and state.yao_state in {"normal", "attached"}
+        if not is_deer and (peel or self._allow_offensive(state, policy)):
+            self._add_offensive_actions(state, actions, peel=peel)
 
         if is_attached:
             actions.append(YaoAction("stay_attached", "attached_state_hold", 1))
@@ -175,7 +176,7 @@ class YaoDecisionBrain:
             actions.append(YaoAction("recover", "self_low_health_safe", 30))
 
     def _add_offensive_actions(
-        self, state: YaoDecisionState, actions: list[YaoAction]
+        self, state: YaoDecisionState, actions: list[YaoAction], *, peel=False
     ) -> None:
         cooldowns = state.cooldowns
         q_target = self._select_enemy_in_range(state, "in_q_range")
@@ -188,7 +189,8 @@ class YaoDecisionBrain:
             )
 
         allow_second_skill = (
-            state.yao_state == "attached"
+            peel
+            or state.yao_state == "attached"
             or not state.is_moving
             or state.battle_state == "fight"
         )
@@ -204,7 +206,8 @@ class YaoDecisionBrain:
 
         if (
             state.yao_state not in ("attached", "deer")
-            and not state.is_moving
+            and state.battle_state != "retreat"
+            and (not state.is_moving or peel)
             and cooldowns.attack_ready
             and attack_target is not None
         ):

@@ -26,6 +26,7 @@ def make(*intents, frame=1, age=0.01, practice=True):
         layout=layout.fingerprint,
         ui=Interface("in_game", 1.0),
         minimap=(Detection("self", 180, 100, "yao"),),
+        signals={"buy_item": "ready"} if buy in intents else {},
     )
     d = Decision(
         frame, 1, 1, "瑶", "in_game", {"hero_key": "yao", "practice": practice}, intents, intents
@@ -92,6 +93,16 @@ def test_wrong_device_generation_and_duplicates():
     log, w = writer()
     log.serial = "unknown"
     assert w.apply(o, d)[0].reason == "wrong_device" and not log.calls
+
+
+@pytest.mark.parametrize("status", ["missing", "stale", "gone"])
+def test_buy_needs_current_visible_offer(status):
+    log, w = writer(scopes={"maintenance"})
+    obs, d = make(buy)
+    obs = replace(obs, age_ms={"icons": 400}) if status == "stale" else replace(
+        obs, signals={"buy_item": status}
+    )
+    assert w.apply(obs, d)[0].reason == "invalid_action" and not log.calls
 
 
 def test_scope_practice_and_visible_ui():

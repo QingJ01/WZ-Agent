@@ -87,6 +87,7 @@ class ArenaReader:
             <= {
                 "tower_self",
                 "shield_intact",
+                "shield_low",
                 "recall_casting",
                 "recall_finished",
                 "recall_cancelled",
@@ -158,7 +159,19 @@ class ArenaReader:
         self.fingerprint = signature.hexdigest()
 
     def summary(self):
+        towers = [gone for t, _, gone in self.sites if t.kind == "tower" and t.team == "enemy"]
+        missing = sum(gone is None for gone in towers)
+        cover = any(kind == "minion" and team == "ally" for kind, team, _ in self.markers)
+        warnings = []
+        if missing:
+            warnings.append(f"{missing} 座敌塔缺少摧毁模板，无法确认永久移除。")
+        if towers and not cover:
+            warnings.append("缺少己方兵线模板，无法判断小兵掩护。")
         return {
+            "warnings": warnings,
+            "enemy_towers": len(towers),
+            "without_gone": missing,
+            "ally_minion": cover,
             "id": self.fingerprint,
             "map": self.map,
             "sites": len(self.sites),

@@ -101,7 +101,40 @@ def register_map(raw, nav, rect=None):
     return mini
 
 
-def build(assets, nav, output, *, radius, roster=None, slots=None, rect=None):
+def _add_evidence(directory, profile, files):
+    """Only copy explicitly labelled templates. ArenaReader validates the assembled profile."""
+    root = Path(directory)
+    if not root.is_dir():
+        raise ValueError("战场证据目录不存在")
+
+    def include(name):
+        path = root / name
+        if not path.exists():
+            return None
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or not 0 < path.stat().st_size <= 2 * 1024 * 1024
+        ):
+            raise ValueError("无效的战场模板")
+        ref = "evidence/" + name
+        files[ref] = path.read_bytes()
+        return ref
+
+    count = 0
+    for site in profile["sites"]:
+        if site["kind"] == "tower" and site["team"] == "enemy":
+            name = Path(site["visible"]).stem + "-gone.png"
+            if ref := include(name):
+                site["gone"] = ref
+                count += 1
+    if ref := include("ally-minion.png"):
+        profile["markers"] = [dict(kind="minion", team="ally", template=ref)]
+    elif not count:
+        raise ValueError("未提供可识别的倒塔或己方小兵模板")
+
+
+def build(assets, nav, output, *, radius, roster=None, slots=None, rect=None, evidence=None):
     if type(radius) not in (float, int) or not 2 <= radius <= 80:
         raise ValueError("塔半径应在 2–80 小地图像素之间")
     raw = next((assets.backgrounds[k] for k in REFERENCE_MAPS if k in assets.backgrounds), None)
@@ -135,6 +168,8 @@ def build(assets, nav, output, *, radius, roster=None, slots=None, rect=None):
     site("tyrant", "neutral", (286, 306))
     site("overlord", "neutral", (141, 125))
     profile = {"version": 1, "map": nav.version, "sites": sites}
+    if evidence is not None:
+        _add_evidence(evidence, profile, files)
     if roster is not None or slots is not None:
         from wzry_ai.detection.portraits import _valid
 

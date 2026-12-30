@@ -186,6 +186,20 @@ class HealthBar:
         mask=cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((1,3),np.uint8))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
+        # On the phone a green bar can be 16–17 pixels high. Require
+        # a contiguous left fill in several upper rows, not the mana strip.
+        if self.label == "Self" and 125 <= detected_width <= 185 and 24 <= len(mask) <= 40:
+            top = mask[:round(len(mask) * .65)]
+            counts = (top > 0).sum(axis=0)
+            starts = np.flatnonzero(counts >= 7)
+            if len(starts) and starts[0] <= 8:
+                start = starts[0]
+                gaps = np.flatnonzero(counts[start:] < 5)
+                width = int(gaps[0]) if len(gaps) else detected_width - start
+                if width >= 3 and np.mean(counts[start:start+width]) >= 8:
+                    value = int(100 * width / detected_width)
+                    return 100 if value >= 95 else value
+
         # 从所有符合高度条件的轮廓中，选择宽度最大的（最可靠）
         best_w = 0
         best_health = None

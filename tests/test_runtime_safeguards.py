@@ -37,7 +37,9 @@ def test_identity_change_immediately_releases_and_locks_the_writer():
     engine.step(battle(2))
     assert engine.step(battle(3, "caiwenji")).blocked == "identity_changed"
     view = engine.step(battle(4, "caiwenji"))
-    assert view.hero == "蔡文姬" and not view.world["practice"]
+    assert view.blocked == "identity_changed" and not view.accepted
+    assert engine.locked_hero == "yao" and not view.hero
+    assert engine.step(battle(5)).hero == "瑶"
 
 
 def test_expiry_and_forged_intents():

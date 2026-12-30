@@ -78,9 +78,10 @@ def test_hard_stop_never_recovers(event):
 
 
 @pytest.mark.parametrize("event", ["ui", "minimap", "health", "wrong", "different", "double"])
-def test_sustained_fault_cannot_regain_authority(event):
+def test_repeated_visual_fault_must_reconfirm_before_restoring_authority(event):
     rows = run_frames({4: event, 5: event, 6: event})
-    assert all(revoked and not sent for sent, revoked, _ in rows[5:])
+    assert all(not sent and not held and not revoked for sent, revoked, held in rows[3:8])
+    assert rows[8:] == [(True, False, True)] * 2
 
 
 def test_critical_error_in_live_source_can_recover(tmp_path):
@@ -157,7 +158,14 @@ def test_timeout_and_practice_scope_during_recovery():
         assert dispatcher.gate.suspended and not log.hold
         obs, d = make(move, frame=3, practice=reason != "practice")
         if reason == "timeout":
-            dispatcher.tick(monotonic() + 2.6)
+            dispatcher.tick(monotonic() + 31)
+            assert dispatcher.status()["attention"] and dispatcher.gate.suspended
+            for i in range(3, 6):
+                receipts = dispatcher.apply(*make(move, frame=i))
+                assert (receipts[0].outcome == "sent") == (i == 5)
+            assert not dispatcher.status()["attention"] and not dispatcher.gate.revoked
+            dispatcher.stop()
+            continue
         if reason == "episode":
             d = replace(d, episode=2)
         if reason == "serial":

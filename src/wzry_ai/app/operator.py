@@ -175,6 +175,7 @@ def preflight(
             from wzry_ai.detection.arena import ArenaReader
 
             data["arena"] = ArenaReader(arena, nav).summary()
+            data["warnings"].extend(data["arena"]["warnings"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         data["errors"].append(f"地图校验失败，请检查整套地图文件。{exc}")
     if follow_model:
@@ -278,6 +279,8 @@ def explain(reason):
         "identity_changed": "身份与本局不符。已松手，等待原英雄重新确认。",
         "perception_error": "关键感知通道异常。请查看小地图、界面、血条和标定状态。",
         "recovering": "暂时挂起。需要连续三帧满足原授权、身份和时效。",
+        "rider_occluded": "附身头像被遮挡。当前帧不操作，等待原宿主再次出现。",
+        "unverified_overlap": "附身定位证据不足。已松手，等待新画面。",
         "recovery_timeout": "恢复超时，控制已撤销。请核验设备和练习画面。",
         "arena_mismatch": "战场标定和导航地图不一致。请重新核对地图版本。",
         "button_busy": "上一触点尚未抬起，当前点按未发送。",

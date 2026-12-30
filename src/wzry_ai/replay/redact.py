@@ -8,6 +8,7 @@ import re
 
 from wzry_ai.config.hero_profiles import HERO_KEYS
 from wzry_ai.control.arbiter import UI_TARGETS
+from wzry_ai.detection.attachment import parse_rider_marker
 from wzry_ai.game_manager.practice_flow import ALL_STATES
 from wzry_ai.resources.catalog import catalog
 from wzry_ai.runtime.contracts import Interface, Observation
@@ -48,6 +49,7 @@ _VALUE = {
     "attack",
     "defense",
     "intact",
+    "low",
     "cancelled",
     "finished",
 }
@@ -73,9 +75,24 @@ def redact(obs, number, generation, elapsed):
         {k: p for k, p in ui.hits.items() if k in UI_TARGETS and _point(p)},
         ui.selected if ui.selected in HERO_KEYS else "",
         "manual_intervention" if ui.blocked else "",
-        "redacted",
+        "passive_overlap" if ui.state == "unknown" and ui.source == "passive_overlap" else "redacted",
     )
     signals = {k: v for k, v in obs.signals.items() if k in _SIGNAL and v in _VALUE}
+    if obs.signals.get("roster") == "verified":
+        signals["roster"] = "verified"
+        if obs.signals.get("camera") in ("centered", "escape", "disabled"):
+            signals["camera"] = obs.signals["camera"]
+            if signals["camera"] == "disabled" and obs.signals.get("passive") == "deer":
+                signals["passive"] = "deer"
+    if obs.signals.get("rider_host") in catalog():
+        signals["rider_host"] = obs.signals["rider_host"]
+    marker = parse_rider_marker(obs.signals.get("rider_marker"))
+    if marker and marker[0] in catalog() and signals.get("roster") == "verified":
+        name, (x, y) = marker
+        signals["rider_marker"] = f"{name},{x},{y}"
+    offer = obs.signals.get("offer_id")
+    if isinstance(offer, str) and re.fullmatch("[0-9]{1,4}", offer):
+        signals["offer_id"] = offer
     link = obs.signals.get("link_point")
     if (
         isinstance(link, str)

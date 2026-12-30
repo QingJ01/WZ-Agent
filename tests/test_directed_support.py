@@ -179,14 +179,15 @@ def test_detach_only_after_positive_shield_and_safe_host():
                 enemy=enemy,
             )
             d = engine.step(replace(o, arena_map=engine.nav.version))
-            if n < 22:
+            if n < 4:
                 assert "detach" not in actions(d)
         return d
 
-    assert "detach" in actions(verify("intact", False, 95))
+    assert "detach" in actions(verify("low", False, 95))
+    assert "detach" not in actions(verify("intact", False, 95))
     assert "detach" not in actions(verify("unknown", False, 95))
-    assert "detach" not in actions(verify("intact", True, 95))
-    assert "detach" not in actions(verify("intact", False, 48))
+    assert "detach" not in actions(verify("low", True, 95))
+    assert "detach" not in actions(verify("low", False, 48))
 
 
 def test_level_and_purchase_while_moving_or_short_single_pointer_window():
@@ -259,7 +260,7 @@ def test_detach_verifies_host_at_send_boundary(failure):
         o = battle(
             n,
             at=now + (n - 26) * 0.1,
-            signals={"form": "attached", "shield": "intact"},
+            signals={"form": "attached", "shield": "low"},
             ally_x=101,
             ally_hp=93,
         )
@@ -312,5 +313,36 @@ def test_host_projection_does_not_collapse_ambiguous_opponents():
         o = hidden_self(n, near=101)
         o = replace(o, minimap=(*o.minimap, D("enemy", 87, 131, "libai")))
         d = e.step(o)
-    assert not any(i.aim or i.action == "cast_q" for i in d.accepted)
+    assert any(i.aim and i.action == "cast_q" for i in d.accepted)
     assert not any(t["team"] == "enemy" and t["source"] == "both" for t in d.world["entities"])
+
+
+@pytest.mark.parametrize("hero,action", [("yao", "cast_q"), ("caiwenji", "cast_e")])
+@pytest.mark.parametrize("range_case", ["melee", "crowd", "forged_direction", "forged_tap"])
+def test_scrcpy_offense_rechecks_close_tap_and_group_drag(hero, action, range_case):
+    e = Engine(nav=board(), practice=True, aim=True)
+    now = monotonic()
+    close = range_case == "melee"
+    enemies = (
+        (D("enemy", 860, 500, hp=60),)
+        if close
+        else (D("enemy", 710, 500, hp=60), D("enemy", 695, 512, hp=50))
+    )
+    for n in (1, 2):
+        o = battle(n, hero, ally_hp=95, signals={"r": "cooldown"}, at=now - (2 - n) * 0.13)
+        o = replace(o, layout=layout.fingerprint, bars=(*o.bars, *enemies))
+        d = e.step(o)
+    button = next(i for i in d.accepted if i.action == action)
+    assert bool(button.aim) != close
+    if range_case == "forged_tap":
+        button = replace(button, aim=())
+    if range_case == "forged_direction":
+        button = replace(button, aim=(1.0, 0.0))
+    w, calls = mock_writer()
+    rs = w.apply(o, replace(d, accepted=(button,), proposed=(button,)))
+    w.stop()
+    if range_case.startswith("forged"):
+        assert not calls and rs[0].reason == "invalid_action"
+    else:
+        assert rs[0].outcome == "sent"
+        assert [c[0] for c in calls] == ([0, 1] if close else [0, 2, 1])

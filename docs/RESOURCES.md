@@ -52,10 +52,14 @@ python scripts/wz.py replay logs/local.mp4 --layout logs/layout.json --arena log
 |---|---|
 | `sites` | 数组。`kind` 可为 tower、base、camp、tyrant、overlord、bush。`team` 为 ally、enemy 或 neutral。`x/y` 为小地图整数坐标。塔必须有非中立阵营和 `radius`（2–80）。`visible` 为出现时的图标，塔还可配独立的 `gone` 图标。缺少摧毁证据时保留风险。无图标的基地或草丛用已标定位置 |
 | `markers` | 数组，每项含 `kind`（minion 或 recall）、`team`（ally 或 enemy）与 `template`。在小地图搜索移动兵线或回城标记 |
-| `hud` | 可选 `tower_self`、`shield_intact`、`recall_casting`、`recall_finished`、`recall_cancelled`，各含 `roi`（左、上、宽、高，1920×1080）和 `template`。塔击需与 150 毫秒内、置信度至少 0.95 的塔攻击事件共同出现。盾状态需独立核对。缺省不推断归属或护盾 |
+| `hud` | 可选 `tower_self`、`shield_intact`、`shield_low`、`recall_casting`、`recall_finished`、`recall_cancelled`，各含 `roi`（左、上、宽、高，1920×1080）和 `template`。塔击需与 150 毫秒内、置信度至少 0.95 的塔攻击事件共同出现。低盾与完整盾同时命中时视为未知。只有独立低盾证据持续至少 0.18 秒、同一已确认宿主血量至少 80%、无危险时才可主动下车一次。完整盾和未标定均不会触发 |
 | `portraits` | 含 `library` 和 `roster` 或 `slots`，可设置 `mode`。见下节 |
 
 `arena-build` 生成 2 个基地、18 座塔、16 处营地和 2 处大型资源。移动兵线、回城、草丛、摧毁、塔归属和护盾需要单独提供可靠标定。没有这些模板时相关信号保持未知。模板变更会更新感知指纹。事件反应仍需显式启用。
+
+构建时可加 `--arena-evidence 本地图标目录`。先从初稿的 `sites` 确认每座敌塔的文件名，例如 `enemy-tower-11.png`，再将同一位置已摧毁的独立图案命名为 `enemy-tower-11-gone.png`。己方小兵图标命名为 `ally-minion.png`。按标准小地图比例取样，倒塔图最长边 96 像素，小兵图最长边 40 像素。输出到新目录。运行 `check --offline --arena 输出目录/arena.json` 核对 `without_gone`、`ally_minion` 和警告。缺失图标会在构建报告及预检中逐类提示。
+
+永久去掉塔圈要求连续两帧明确的摧毁证据。曾确认存在的塔随后持续未知时，若同一队友在圈内连续 3 秒有可靠头像和血条、血量稳定且没有塔击等反证，允许暂时通行。轨迹在 `temporary_crossings` 中单列。证据消失、队友明显掉血或塔图标重现时恢复风险。
 
 回城读条可以用 `hud.recall_casting` 匹配画面上单独的进度条，已有的 `WZRY_RECALL_TEMPLATE` 继续匹配按钮附近的读条。完成或取消必须使用各自可区分的结果图案。以最近读条为起点，10 秒内同一英雄、画面代次和布局连续两次识别到同一结果，间隔大于 0 且不超过 0.5 秒，才会输出 `finished` 或 `cancelled`。读条仍在时优先保持保护，结果互相冲突、证据过期或缺失时不确认。没有专属结果图案的界面应留空，不能用通用按钮代替。
 

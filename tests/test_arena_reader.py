@@ -140,6 +140,24 @@ def test_reference_builder_and_crosswalk(tmp_path, monkeypatch):
     rect = (10, 10, 324, 307)
     report = builder.build(source, nav, out, radius=24, rect=rect)
     assert report["sites"] == report["matched_reference"] == 38
+    assert report["without_gone"] == 9 and not report["ally_minion"]
+    assert len(preflight(arena=out / "arena.json", inspect_vision=False)["warnings"]) >= 2
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    enhanced = tmp_path / "enhanced"
+    with pytest.raises(ValueError):
+        builder.build(source, nav, enhanced, radius=24, rect=rect, evidence=evidence)
+    data = json.loads((out / "arena.json").read_text())
+    rng = np.random.default_rng(99)
+    for name in ["ally-minion.png"] + [
+        s["visible"].split("/")[-1].replace(".png", "-gone.png")
+        for s in data["sites"]
+        if s["team"] == "enemy" and s["kind"] == "tower"
+    ]:
+        cv2.imwrite(str(evidence / name), rng.integers(0, 255, (12, 12, 3), dtype=np.uint8))
+    complete = builder.build(source, nav, enhanced, radius=24, rect=rect, evidence=evidence)
+    assert complete["ally_minion"] and complete["without_gone"] == 0 and not complete["warnings"]
+    assert complete["id"] != report["id"]
     assert report["rect"] == list(rect) and report["calibration_required"]
     assert report["unwalkable_areas"] == [] and not report["release_evidence"]
     cues, _ = ArenaReader(out / "arena.json", nav).observe(
@@ -294,3 +312,23 @@ def test_recall_from_video_evidence_through_simulated_writer_and_report(
     assert counts["sent"] == counts["casting_seen"] == counts[outcome] == 1
     assert counts["finished"] + counts["cancelled"] + counts["unknown"] == 1
     assert not counts["moved_before_8s"]
+
+
+def test_low_shield_requires_unambiguous_separate_patch(profile):
+    path, data, tiles, nav = profile
+    data["hud"]["shield_low"] = {"roi": [600, 220, 20, 20], "template": "mob.png"}
+    path.write_text(json.dumps(data))
+    v = Vision(
+        detectors={}, arena=ArenaReader(path, nav), icon_reader=lambda *_: {"form": "attached"}
+    )
+    v._detect = lambda k, _: (
+        (Detection("self", 110, 110, "yao"), Detection("ally", 110, 111, "houyi"))
+        if k == "minimap"
+        else ()
+    )
+    image = np.zeros((1080, 1920, 3), np.uint8)
+    image[220:232, 600:612] = tiles["mob"]
+    obs = v.observe(Frame(1, 0, image), Layout(SCREEN, SCREEN))
+    assert obs.signals.get("shield") == "low" and redact(obs, 1, 1, 0).signals["shield"] == "low"
+    image[220:232, 545:557] = tiles["intact"]
+    assert v.observe(Frame(2, 1, image), Layout(SCREEN, SCREEN)).signals.get("shield") == "unknown"

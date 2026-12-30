@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, replace
 from hashlib import sha256
-import json
 
 from wzry_ai.config.base import HERO_SELECT_PRIORITY, MINIMAP_SCALE_X, MINIMAP_SCALE_Y
-from wzry_ai.control.arbiter import arbitrate, Feedback
+from wzry_ai.control.arbiter import Feedback, arbitrate
+from wzry_ai.detection.attachment import RiderTrack
 from wzry_ai.game_manager.practice_flow import PracticeFlow
+from wzry_ai.movement.camera import CameraTrack, camera_actions
 from wzry_ai.runtime.contracts import Decision, Observation
+
 from .episode import Episode
 from .hero_registry import HERO_REGISTRY
 
@@ -24,6 +27,7 @@ class Engine:
         nav=_AUTO,
         heroes=None,
         practice=False,
+        rally=None,
         policy=None,
         follow_ranker=None,
         react_to_events=False,
@@ -48,6 +52,14 @@ class Engine:
         if not all(type(v) is bool for v in (practice, concurrent, react_to_events, aim)):
             raise ValueError("决策开关必须是布尔值")
         self.initial_practice = practice
+        self.rally = None
+        if rally is not None:
+            if not practice or not nav or len(rally) != 2 or not all(type(v) is int for v in rally):
+                raise ValueError("集合点需要练习地图和两个整数坐标")
+            cell = nav.cell(rally)
+            if not cell or not nav.layers.is_walkable(*cell):
+                raise ValueError("集合点不在可行走区域")
+            self.rally = tuple(rally)
         self.scale = tuple(scale)
         if len(self.scale) != 2 or not all(0 < c <= 1920 for c in self.scale):
             raise ValueError("视野缩放比例不正确")
@@ -74,8 +86,10 @@ class Engine:
         }
         if self.aim:
             config["aim"] = True
+        if self.rally:
+            config["rally"] = list(self.rally)
         self.resources = {
-            "engine": "practice-v4",
+            "engine": "practice-v6",
             "config": config,
             "config_hash": sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
             "map": nav.version if nav else None,
@@ -84,11 +98,18 @@ class Engine:
         self.resources["follow_ranker"] = getattr(follow_ranker, "fingerprint", None)
 
     def _clear(self):
+        self.camera = CameraTrack(self.scale)
         # Keep only defensive state across reacquisition in the same match.
         # A new generation, layout or end screen invalidates even this state.
         if self.locked_hero and self.context:
             ctx = self.context
-            self._safety = (self.locked_hero, ctx.field, ctx.threat_memory, ctx.recall_until)
+            self._safety = (
+                self.locked_hero,
+                ctx.field,
+                ctx.threat_memory,
+                ctx.recall_until,
+                ctx.detach_sent,
+            )
         self._reserved = None
         self._prior = None
         self.context = None
@@ -98,6 +119,7 @@ class Engine:
         self.feedback_log = Feedback()
 
     def _reset(self, practice=False):
+        self.rider = RiderTrack(self.scale)
         self.opening = False
         self.flow = PracticeFlow(self.heroes, practice=practice)
         self.layout = None
@@ -137,6 +159,16 @@ class Engine:
             if obs.fresh("minimap")
             else []
         )
+        if not found and self.context and self.locked_hero == "yao":
+            if self.overlap:
+                return ""
+            if self.rider.bridging(obs):
+                return "rider_occluded"
+            if (
+                self.rider.request and 0 < obs.at - self.rider.request[2] < .8
+                and obs.signals.get("camera") == "centered"
+            ):
+                return "rider_occluded"
         if len(found) != 1:
             hidden_attached = (
                 not found
@@ -150,13 +182,15 @@ class Engine:
                 self._clear()
             return "no_identity" if len(found) < 2 else "ambiguous_self"
         key = found[0].key
-        # Quarantine a conflicting frame without transferring cooldowns,
-        # pending feedback or the practice authorization to a different hero.
-        if self.context and self.locked_hero and key != self.locked_hero:
-            reserved = (self.context, self.identity_at, self.feedback_log)
-            self._clear()
-            self._reserved = reserved
-            self.identity, self.identity_count, self.identity_at = key, 1, obs.at
+        # Never migrate a live practice episode to another supported hero,
+        # even if a misclassification persists. Rebuild only on the locked identity.
+        if self.locked_hero and key != self.locked_hero and (self.context or self.flow.practice):
+            if self.context:
+                reserved = (self.context, self.identity_at, self.feedback_log)
+                self._clear()
+                self._reserved = reserved
+            if not self.flow.practice:
+                self.identity, self.identity_count, self.identity_at = key, 1, obs.at
             if key not in SUPPORTED:
                 return "unsupported_hero"
             return "selection_mismatch" if self.flow.selected else "identity_changed"
@@ -200,10 +234,15 @@ class Engine:
                     concurrent=self.concurrent,
                 )
                 self.context.field.opening = self.opening
+                self.context.rally = self.rally
                 if self._safety and self._safety[0] == key and not self.awaiting_game:
-                    _, self.context.field, self.context.threat_memory, self.context.recall_until = (
-                        self._safety
-                    )
+                    (
+                        _,
+                        self.context.field,
+                        self.context.threat_memory,
+                        self.context.recall_until,
+                        self.context.detach_sent,
+                    ) = self._safety
                     self.context.interrupt()
                 self._safety = None
                 self.opening = False
@@ -281,12 +320,27 @@ class Engine:
         if self.layout is not None and self.layout != obs.layout:
             self._clear()
             self._safety = None
+            self.rider.clear()
             return idle("layout_changed")
         self.layout = obs.layout
         if (obs.cues or obs.arena_map) and (not self.nav or obs.arena_map != self.nav.version):
             return idle("arena_mismatch")
         ui = self.flow.step(obs)
         pending = self.feedback_log
+        self.overlap = self.rider.observe(obs)
+        self.camera.observe(obs)
+        camera = None
+        if (
+            not ui.blocked and ui.stage == "in_game" and self.context
+            and self.locked_hero == "yao" and self.flow.practice
+            and obs.at >= self.context.recall_until
+            and not self.overlap
+            and obs.at - self.context.policy.sent_at.get("attach_teammate", -100) > 1
+        ):
+            camera = camera_actions(obs, self.camera, self.aim, rider=self.rider)
+        if ui.ended or ui.blocked not in ("", "unknown_ui", "ui_skipped"):
+            self.rider.clear()
+            self.overlap = None
         # Keep bad measurements out of episode history. Protected interfaces
         # and settlement still have priority over a simultaneous detector fault.
         if (
@@ -299,6 +353,8 @@ class Engine:
             )
         ):
             problem = "perception_error"
+        elif camera is not None:
+            problem = ""
         else:
             problem = self._confirm(obs, ui)
         info = {"practice": self.flow.practice, "map_error": self.map_error}
@@ -308,10 +364,29 @@ class Engine:
         allowed = {"tap"}
         learned = ()
         candidate = {}
-        if not problem and ui.stage == "in_game" and self.context:
+        if not problem and camera is not None:
+            ctx = self.context
+            ctx.interrupt()
+            hero = ctx.policy.display
+            local, reactions = camera
+            info.update(local)
+            allowed = ctx.policy.allowed
+            ctx.policy.adjust(obs.at, obs.signals)
+            for reaction in reactions:
+                if reaction.action == "move" and any(i.action == "move" for i in proposals):
+                    continue
+                if not self.camera.permits(reaction, ctx.field):
+                    continue
+                name = reaction.action
+                interval = 1.5 if name == "attach_teammate" else .75
+                if name == "basic_attack":
+                    interval = ctx.policy.config["basic_attack"]["interval"]
+                if name == "move" or obs.at - ctx.policy.sent_at.get(name, -100) >= interval:
+                    proposals.append(reaction)
+        elif not problem and ui.stage == "in_game" and self.context:
             ctx = self.context
             hero = ctx.policy.display
-            battle, state, proposals, problem = ctx.step(obs)
+            battle, state, proposals, problem = ctx.step(obs, overlap=self.overlap)
             info.update(battle)
             if self.follow_ranker and state:
                 # The shadow only receives copies of scalar facts, never proposals or the writer.
@@ -332,15 +407,17 @@ class Engine:
                     info["follow_shadow"] = {"abstain": "unavailable", "shadow_only": True}
             allowed = ctx.policy.allowed
             learned = ctx.policy.learned_actions
-            if self.policy and state and learned:
+        elif ui.intent and not problem:
+            proposals = [ui.intent]
+        if hero and not problem:
+            proposals = ctx.policy.sequence(proposals, obs, info, concurrent=self.concurrent)
+            if self.policy and state and learned and not self.overlap:
                 # An evaluator can only re-rank already legal proposals. A failed evaluator
                 # must leave the original rules intact.
                 try:
                     candidate, proposals = self._rank(ctx, state, proposals, learned)
                 except Exception as exc:
                     candidate = {"rejected": "policy_error", "detail": type(exc).__name__}
-        elif ui.intent and not problem:
-            proposals = [ui.intent]
         if problem and problem != "confirming_identity":
             self._prior = None
             paused = self.context or (self._reserved[0] if self._reserved else None)
@@ -349,7 +426,7 @@ class Engine:
         info["feedback"] = pending.check(
             obs,
             linked_id=info.get("linked_id"),
-            host_id=info.get("host_id"),
+            host_id=info.get("feedback_host") or info.get("host_id"),
             allow_hud=bool(hero and not problem and pending is self.feedback_log),
         )
         accepted, rejected = arbitrate(
@@ -398,3 +475,5 @@ class Engine:
                 and intent.action in self.context.policy.allowed
             ):
                 self.context.sent(intent, obs.at)
+                if intent.action == "attach_teammate":
+                    self.rider.sent(obs, d, intent.target)

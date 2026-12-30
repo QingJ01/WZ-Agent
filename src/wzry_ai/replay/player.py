@@ -71,6 +71,14 @@ def engine_for(source, layout=None, **overrides):
         resources = header.get("resources", {})
         allowed = {"scale", "levels", "practice", "concurrent", "heroes", "react_to_events", "aim"}
         options = {k: v for k, v in resources.get("config", {}).items() if k in allowed}
+        rally = resources.get("config", {}).get("rally")
+        if rally is not None and "rally" not in overrides:
+            from wzry_ai.resources.maps import NavigationMap
+
+            nav = overrides["nav"] if "nav" in overrides else NavigationMap.load()
+            if not nav or nav.version != resources.get("map"):
+                raise ValueError("集合点与地图不匹配，请用 --map-dir 指定录制时的地图")
+            options.update(nav=nav, rally=rally)
         if "map" in resources and not resources["map"]:
             options["nav"] = None
     elif layout:

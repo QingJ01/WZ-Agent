@@ -13,7 +13,9 @@ from wzry_ai.battle.yao_decision_brain import (
 )
 from wzry_ai.config.base import HEAL_RANGE, REDEMPTION_RANGE
 from wzry_ai.config.hero_profiles import PROFILES
-from wzry_ai.control.aim import plan
+from wzry_ai.control.aim import (
+    BASIC_ATTACK_RANGE, attached_crowd, plan, training_attack_ok, visible_threat,
+)
 from wzry_ai.detection.fusion import Entity
 from wzry_ai.learning.human_policy import RUNTIME_EXECUTABLE_ACTION_NAMES
 from wzry_ai.runtime.contracts import Intent
@@ -37,6 +39,7 @@ class Facts:
     aim: bool = False
     can_detach: bool = False
     host_id: str = ""
+    escort: bool = False
 
     def gesture(self, key, action, target):
         return plan(
@@ -66,7 +69,7 @@ def _target(me, e, ranges):
             "in_" + key + "_range": _ellipse(vector, radius)
             for key, radius in {
                 **ranges,
-                "attack": (569, 300, 471),
+                "attack": BASIC_ATTACK_RANGE,
                 "active_item": REDEMPTION_RANGE,
                 "f": HEAL_RANGE,
             }.items()
@@ -101,7 +104,8 @@ class SupportPolicy(EpisodeSkillBase):
             available("cast_f", "f", 3.0),
             available("cast_active_item", "active_item", 2.0),
             available("recover", "recover", 3.0),
-            self.config["basic_attack"]["enabled"] and available("basic_attack", "attack", 0.5),
+            self.config["basic_attack"]["enabled"]
+            and available("basic_attack", "attack", self.config["basic_attack"]["interval"]),
         )
         form = f.hud.get("form", "unknown") if self.config["has_attach_skill"] else "unknown"
         ranges = self.attached_ranges if form == "attached" else self.ranges
@@ -141,6 +145,9 @@ class SupportPolicy(EpisodeSkillBase):
     def adjust(self, at, signals):
         return signals
 
+    def sequence(self, proposals, obs, world, *, concurrent):
+        return proposals
+
 
 class YaoPolicy(SupportPolicy):
     learned_actions = frozenset(RUNTIME_EXECUTABLE_ACTION_NAMES)
@@ -151,6 +158,9 @@ class YaoPolicy(SupportPolicy):
         self.attached_until = -1.0
         self.last_form = "unknown"
         self.last_attached = -100.0
+        self.on_training_ride = False
+        self.ride_e_samples: int | None = None
+        self.duel_since: float | None = None
         self.chain_until = -1.0
         self.chain_target = ""
 
@@ -160,6 +170,10 @@ class YaoPolicy(SupportPolicy):
             self.chain_until = at + 1.6
         if action == "attach_teammate":
             self.chain_until = -1.0
+        if action in {"attach_teammate", "detach"}:
+            self.ride_e_samples = None
+        elif action == "cast_e":
+            self.ride_e_samples = 0 if self.on_training_ride else None
 
     def normalize(self, f):
         state = super().normalize(f)
@@ -172,10 +186,70 @@ class YaoPolicy(SupportPolicy):
 
     def adjust(self, at, signals):
         self.last_form = signals.get("form", "unknown")
+        self.on_training_ride = self.last_form == "attached" and signals.get("roster") == "verified"
+        if not self.on_training_ride or at - self.last_attached > 1.5:
+            self.ride_e_samples = None
+        elif self.ride_e_samples is not None and self.ride_e_samples < 2:
+            # A receipt alone does not prove the cast landed. Require two
+            # consecutive countdown observations in the feedback window.
+            elapsed = at - self.sent_at["cast_e"]
+            if elapsed > 1:
+                self.ride_e_samples = None
+            elif elapsed > 0:
+                self.ride_e_samples = self.ride_e_samples + 1 if signals.get("e") == "cooldown" else 0
         if self.last_form == "attached":
             self.last_attached = at
             self.attached_until = at + self.config["attach_protect_duration"]
         return signals
+
+    def sequence(self, proposals, obs, world, *, concurrent):
+        # A single visible frame may be the only chance for a second E.
+        # Defer Q for this frame only. Both paths still require a legal E
+        # and the writer must recognize the original, unmodified intent.
+        if self.ride_e_samples == 2 and any(i.action == "cast_e" for i in proposals):
+            self.duel_since = None
+            return [i for i in proposals if i.action != "cast_q"]
+        if obs.signals.get("roster") != "verified" or self.last_form != "normal":
+            self.duel_since = None
+            return proposals
+
+        # Both camera and map paths share the same actual send times. A tap
+        # must never replace the joystick on a single-touch transport.
+        attack = next((i for i in proposals if i.action == "basic_attack"), None)
+        since_attack = obs.at - self.sent_at.get("basic_attack", -100)
+        area = next((i for i in proposals if i.action == "cast_e"), None)
+        # After an actual tap the attack interval hides its proposal. Recheck
+        # the current E target before allowing any wind-up time.
+        candidate = attack or (area if since_attack < .2 else None)
+        if (
+            not candidate or not self.config["basic_attack"]["enabled"]
+            or not concurrent and any(i.action == "move" for i in proposals)
+            or obs.at - self.sent_at.get("attach_teammate", -100) < .8
+            or obs.at - self.sent_at.get("cast_e", -100) < .25
+            or not training_attack_ok(obs, world, candidate.target)
+        ):
+            self.duel_since = None
+            return [i for i in proposals if i.action != "basic_attack"]
+
+        # Against one opponent, leave room for a single sword tap between
+        # control and the area spell that darkens the sword. Never hold E
+        # for a missing target, an emergency, or a second basic attack.
+        duel = (
+            (world.get("hp_raw") or 0) >= 65 and world.get("battle") == "fight"
+            and sum(b.team == "enemy" and b.confidence >= .9 and bool(b.hp) for b in obs.bars) == 1
+        )
+        if duel and area:
+            if self.duel_since is None:
+                self.duel_since = obs.at
+            # A rejected tap must not keep pushing E back indefinitely.
+            waiting = attack and since_attack >= 1 and obs.at - self.duel_since < .35
+            if waiting or since_attack < .2:
+                proposals = [i for i in proposals if i.action != "cast_e"]
+        else:
+            self.duel_since = None
+        if obs.at - self.sent_at.get("cast_q", -100) < .14:
+            proposals = [i for i in proposals if i.action != "basic_attack"]
+        return proposals
 
     def skills(self, f, s):
         if s.yao_state == "unknown":
@@ -195,21 +269,25 @@ class YaoPolicy(SupportPolicy):
             and f.can_detach
             and f.at - self.sent_at.get("detach", -100) > 2
         ):
-            yield Intent(
-                "detach", "shield_preserved", 72, target=f.host_id, expected=("form=normal",)
-            )
+            yield Intent("detach", "shield_low", 72, target=f.host_id, expected=("form=normal",))
         chain = f.at < self.chain_until and f.protect and f.protect.id == self.chain_target
+        training = f.hud.get("roster") == "verified"
+        urgent = bool(f.protect and f.protect.hp is not None and f.protect.hp < 55)
+        # Fight can outlive a visible threat. Following a healthy ally or
+        # remembering an earlier fight alone must not spend the shield.
+        danger = urgent or f.escort or any(t.in_q_range or t.in_e_range for t in s.enemies)
         # An observed ready icon overrides the old blind five-second delay.
         can_attach = (
             s.yao_state == "normal"
             and aim is not None
+            and (not training or chain or danger or f.battle == "retreat")
             and (chain or f.at - self.last_attached >= 0.18)
             and f.at - self.sent_at.get("detach", -100) > 1.5
         )
         safe = replace(
             s, cooldowns=replace(s.cooldowns, r_ready=bool(s.cooldowns.r_ready and can_attach))
         )
-        for action in self.brain.decide(safe).actions:
+        for action in self.brain.decide(safe, mobile_cover=training).actions:
             name = action.action
             if name == "stay_attached":
                 continue
@@ -220,21 +298,37 @@ class YaoPolicy(SupportPolicy):
             if name == "attach_teammate":
                 yield Intent(
                     name,
-                    "deer_reattach" if chain else action.reason,
-                    98 if chain else action.priority,
+                    "deer_reattach" if chain else "shield_urgent" if training and urgent else action.reason,
+                    98 if chain else 94 if training and urgent else action.priority,
                     target=f.protect.id,
                     expected=("form=attached",),
                     aim=aim,
                 )
                 continue
+            if training and name in {"cast_q", "cast_e", "basic_attack"}:
+                if s.yao_state == "normal" and f.at - self.sent_at.get("attach_teammate", -100) < .55:
+                    continue
+                ranges = self.attached_ranges if s.yao_state == "attached" else self.ranges
+                radius = BASIC_ATTACK_RANGE if name == "basic_attack" else ranges[name[-1]]
+                targets = [e for e in f.enemies if e.hp] if name == "basic_attack" else f.enemies
+                enemy = visible_threat(f.me, targets, radius, f.protect)
+                if not enemy:
+                    continue
+                target = enemy.id
             direction = ()
+            priority = action.priority
+            if (
+                training and s.yao_state == "attached" and name == "cast_e"
+                and attached_crowd(f.me, f.enemies)
+            ):
+                priority = 60
             if name == "cast_q" and f.aim:
                 direction = f.gesture(
                     self.key, name, next((e for e in f.enemies if e.id == target), None)
                 )
                 if direction is None:
                     continue
-            yield Intent(name, action.reason, action.priority, target=target, aim=direction)
+            yield Intent(name, action.reason, priority, target=target, aim=direction)
 
 
 class CaiPolicy(SupportPolicy):

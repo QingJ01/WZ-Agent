@@ -27,6 +27,17 @@ def long_match(kind, frames=6750, seed=3969):
             n: rng.choice(["wrong", "drop", "double", "late", "health", "minimap", "ui"])
             for n in range(19, frames - 10, 37)
         }
+    if kind == "bursts":
+        # Half-second identity bursts, 4 s respawn, partial occlusion, a late
+        # inference burst and fluctuating enemy visibility, all in one match.
+        faults = {}
+        for start in range(0, frames - 200, 375):
+            for offset, length, label in [
+                (12, rng.randint(3, 9), rng.choice(("wrong", "double", "health"))),
+                (40, 30, "respawn"),
+                (145, 6, "late"),
+            ]:
+                faults.update(dict.fromkeys(range(start + offset, start + offset + length), label))
     if kind == "intermittent":
         # A declared hypothesis, not a measured rate: 1% drops, 0.1% identity
         # conflicts, 0.1% late decisions and 0.05% channel failures.
@@ -63,6 +74,29 @@ def long_match(kind, frames=6750, seed=3969):
                 ),
                 layout=layout.fingerprint,
             )
+            overlap = False
+            if kind == "bursts":
+                phase = n % 375
+                if fault == "respawn":
+                    o = replace(o, minimap=o.minimap[1:], bars=())
+                if 87 <= phase < 132:
+                    from tests.test_battle_memory import hidden_self
+
+                    view = hidden_self(n, near=101)
+                    o = replace(
+                        view, at=o.at, layout=o.layout, signals={**view.signals, "r": "cooldown"}
+                    )
+                    if phase >= 90:
+                        overlap = True
+                        omitted = "ally" if (n // 375) % 2 else "self"
+                        o = replace(o, minimap=tuple(m for m in o.minimap if m.team != omitted))
+                else:
+                    distant = tuple(
+                        D("enemy", 200 + j * 13, 145 + 9 * j, key)
+                        for j, key in enumerate(("daji", "liubei", "libai", "lubanqihao", "zhouyu"))
+                        if rng.random() < 0.55
+                    )
+                    o = replace(o, minimap=(*o.minimap, *distant))
             if fault == "drop":
                 o = replace(o, minimap=o.minimap[1:])
             if fault == "double":
@@ -76,6 +110,11 @@ def long_match(kind, frames=6750, seed=3969):
             rs = output.apply(o, d)
             engine.feedback(o, rs)
             ok = any(r.outcome == "sent" for r in rs)
+            if overlap:
+                assert not log.hold
+                assert set(r.action for r in rs if r.outcome == "sent") <= {"cast_q", "cast_e"}
+                counts["single_portrait_frames"] += 1
+                counts["single_portrait_casts"] += ok
             if fault and fault != "clean":
                 assert not ok and not log.hold
                 counts["faults"] += 1
@@ -222,13 +261,17 @@ def test_target_metrics_include_known_misses_and_unknown():
         assert result["correct"] == valid - 4 and result["unknown"] == result["wrong_target"] == 2
 
 
-def repeated_matches(start_seed=3969, count=20):
+def test_bursts_respawn_and_overlapping_portraits_in_one_match():
+    report = long_match("bursts", frames=750)
+    assert report["single_portrait_frames"] == 84 and report["single_portrait_casts"] > 10
+    assert report["recoveries"] == 6 and report["after"] > 0
+    assert not report["revoked"] and not report["stale_sent"]
+
+
+def repeated_matches(start_seed=3969, count=20, kind="intermittent"):
     from statistics import mean, median
 
-    runs = [
-        dict(seed=i, **long_match("intermittent", seed=i))
-        for i in range(start_seed, start_seed + count)
-    ]
+    runs = [dict(seed=i, **long_match(kind, seed=i)) for i in range(start_seed, start_seed + count)]
     rates = [r["online_rate"] for r in runs]
     return {
         "runs": runs,
@@ -251,8 +294,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--replicates", type=int, default=0, help="额外间歇故障对局数，种子从 3969 开始"
     )
+    parser.add_argument("--bursts", type=int, default=0, help="额外成串故障、复活及附身遮挡对局数")
     args = parser.parse_args()
-    if not 0 <= args.replicates <= 1000:
+    if not (0 <= args.replicates <= 1000 and 0 <= args.bursts <= 1000):
         parser.error("对局数应在 0–1000 之间")
     print(
         json.dumps(
@@ -261,6 +305,9 @@ if __name__ == "__main__":
                 "device_writes": 0,
                 "intermittent_replicates": repeated_matches(count=args.replicates)
                 if args.replicates
+                else None,
+                "burst_replicates": repeated_matches(count=args.bursts, kind="bursts")
+                if args.bursts
                 else None,
                 "matches": {
                     k: long_match(k)

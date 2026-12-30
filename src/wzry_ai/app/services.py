@@ -89,6 +89,7 @@ class GameServices:
         self._windows_open = False
         self.emulator_config = None
         self.scrcpy_tool = None
+        self.practice_guard = None
         self.frame_container = [None]
         self.frame_update_counter = [0]
         self._adb_screenshot_stop = threading.Event()
@@ -118,6 +119,22 @@ class GameServices:
         if self.source or self._closed:
             raise RuntimeError("此会话已启动或已关闭")
         try:
+            if os.environ.get("WZRY_ONE_MATCH") == "1":
+                from wzry_ai.config import ADB_PATH
+                from wzry_ai.device.practice_guard import PracticeGuard
+
+                if (
+                    self.gate.options.mode != "execute"
+                    or self.gate.options.scopes - {"battle", "maintenance"}
+                    or _resolve_frame_source_mode() != "scrcpy"
+                    or os.getenv("WZRY_INPUT_MODE", "auto").strip().lower()
+                    not in {"auto", "scrcpy", "scrcpy_touch"}
+                    or not self._should_use_android_device()
+                    or os.environ.get("WZRY_PRACTICE_CONFIRMED") != "1"
+                ):
+                    raise ValueError("单局执行只允许已确认的手机练习和局内权限")
+                self.practice_guard = PracticeGuard(ADB_PATH, self.gate)
+                self.practice_guard.start()
             if not self.adb_device or not self._init_emulator():
                 raise RuntimeError("设备初始化失败")
             self.hub = FrameHub(self.adb_device)
@@ -179,7 +196,7 @@ class GameServices:
         logger.info("=" * 50)
         logger.info("初始化成功")
         logger.info("  设备类型: Android真机/通用ADB设备")
-        logger.info(f"  ADB Serial: {serial}")
+        logger.info("已绑定 Android 设备")
         logger.info(f"  屏幕大小: {client_size[0]}x{client_size[1]}")
         logger.info("=" * 50)
         return True
@@ -458,6 +475,9 @@ class GameServices:
         self.hub.invalidate()
         self.frame_container[0] = None
         self._adb_screenshot_stop.set()
+        if self.practice_guard:
+            self.practice_guard.close()
+            self.practice_guard = None
         if self.scrcpy_tool:
             try:
                 self.scrcpy_tool.client.stop()

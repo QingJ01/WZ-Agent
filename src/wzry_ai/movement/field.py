@@ -45,10 +45,58 @@ class Field:
         self.exposed = False
         self.hit = False
         self.at = 0.0
-        self._cache = {}
+        self._cache = None
+        self.crossings = set()
+        self._watch = {}
         self.trail = deque(maxlen=48)
 
-    def update(self, obs, me, hit):
+    def interrupt(self):
+        self.spawn.clear()
+        self.gone.clear()
+        self._watch.clear()
+        self.crossings.clear()
+
+    def _crossings(self, obs, seen, allies):
+        # A temporarily passable footprint is NOT a confirmed destruction.
+        # Keep the tower on the map. Drop the exception on any missing evidence.
+        self.crossings.clear()
+        old, self._watch = self._watch, {}
+        if (
+            self.hit
+            or not all(obs.fresh(k) for k in ("arena", "health", "minimap"))
+            or any(e.name == "tower_attack" for e in obs.events)
+        ):
+            return
+        for key, tower in self.towers.items():
+            if (
+                key not in seen
+                or tower.team != "enemy"
+                or tower.state != "unknown"
+                or key not in self.last_alive
+                or any(near(m.point, tower) for m in self.mobs if m.team == "ally")
+            ):
+                continue
+            for a in allies:
+                if (
+                    a.team != "ally"
+                    or not a.key
+                    or not a.map
+                    or a.source != "both"
+                    or (a.association or 0) < 0.7
+                    or a.confidence < 0.9
+                    or (a.hp or 0) < 50
+                    or dist(tower.point, a.map) > 0.75 * tower.radius
+                ):
+                    continue
+                track = (key, a.id)
+                since, last, hp = old.get(track, (obs.at, obs.at, a.hp))
+                if not 0 < obs.at - last <= 0.45 or a.hp < hp - 2:
+                    since, hp = obs.at, a.hp
+                self._watch[track] = (since, obs.at, max(hp, a.hp))
+                if obs.at - since >= 3:
+                    self.crossings.add(tower.point)
+
+    def update(self, obs, me, hit, allies=()):
         self.at = obs.at
         if self.started is None:
             self.started = obs.at
@@ -105,10 +153,12 @@ class Field:
             for k, t in self.towers.items()
             if t.team == "ally" and obs.at - self.last_alive.get(k, -100) < 1.0
         ]
+        self._crossings(obs, seen, allies)
         self.hazards = [
             t
             for t in self.towers.values()
             if t.team == "enemy"
+            and t.point not in self.crossings
             and (hit or not any(m.team == "ally" and near(m.point, t) for m in self.mobs))
         ]
         self.exposed = hit or any(near(me.map, t) for t in self.hazards)
@@ -126,11 +176,16 @@ class Field:
             "objectives": [asdict(c) for c in self.objectives],
             "tower_danger": self.exposed,
             "tower_attack_self": self.hit,
+            "temporary_crossings": sorted(self.crossings),
             "unsafe_towers": [t.point for t in self.hazards],
         }
 
     def unsafe(self, p):
         return any(near(p, c) for c in self.hazards)
+
+    def in_enemy_tower(self, p):
+        """Minion cover can allow passage, but attacking a hero may draw tower fire."""
+        return any(t.team == "enemy" and near(p, t) for t in self.towers.values())
 
     def clear(self, a, b):
         return all(segment_distance(t.point, a, b) > t.radius for t in self.hazards)
@@ -143,20 +198,34 @@ class Field:
         a, b = nav.cell(start), nav.cell(goal)
         if not a or not b or a == b:
             return ()
+        signature = tuple((t.point, t.radius) for t in self.hazards)
+        if self._cache:
+            previous, points = self._cache
+            if (
+                signature == previous
+                and dist(goal, points[-1]) <= 6
+                and dist(start, points[0]) <= 20
+            ):
+                # Join the farthest visible waypoint. Validate the actual endpoints,
+                # including a moving goal. Never inherit stale obstacle shortcuts.
+                for i in range(len(points) - 1, 0, -1):
+                    suffix = (start, *points[i:-1], goal)
+                    if nav.cell(suffix[1]) == a:
+                        continue
+                    if all(
+                        nav.finder._line_of_sight(nav.cell(p), nav.cell(q)) and self.clear(p, q)
+                        for p, q in itertools.pairwise(suffix)
+                    ):
+                        self._cache = (signature, suffix)
+                        return suffix
+            self._cache = None
         raw = nav.finder.find_path(a, b)
         if not raw:
             return ()
         route = (start, *(nav.pixel(p) for p in raw[1:-1]), goal)
         if all(self.clear(p, q) for p, q in itertools.pairwise(route)):
+            self._cache = (signature, route)
             return route
-        state = (a, b, tuple((t.point, t.radius) for t in self.hazards))
-        if state in self._cache:
-            cached = self._cache[state]
-            if not cached:
-                return ()
-            line = (start, *cached[1:-1], goal)
-            if all(self.clear(p, q) for p, q in itertools.pairwise(line)):
-                return line
         # Four neighbours: no diagonal corner cutting. Exact disk checks for
         # each edge including both continuous, sub-cell endpoints.
         todo = [(dist(a, b), 0, a)]
@@ -201,7 +270,7 @@ class Field:
                 costs[v] = n + 1
                 parent[v] = u
                 heappush(todo, (n + 1 + abs(v[0] - b[0]) + abs(v[1] - b[1]), n + 1, v))
-        self._cache = {state: route}
+        self._cache = (signature, route) if route else None
         return route
 
     def path_intent(self, route, reason, *, goal="", priority=40):
@@ -277,6 +346,36 @@ class Field:
                     return self.path_intent(route, "regroup")
         return Steering("no_target")
 
+    def margin_exits(self, start, cell, dest=None, *, sweep=False):
+        """Short, straight steps out of the safety margin, never through raw obstacles."""
+        nav = self.nav
+        x, y = cell
+        if nav.layers.binary_grid[y, x] or nav.layers.is_walkable(x, y) or self.exposed:
+            return
+        layers = nav.layers
+        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            clearance = layers.clearance_map[y, x]
+            for step in range(1, 4):
+                u, v = x + dx * step, y + dy * step
+                if not (0 <= u < nav.shape[1] and 0 <= v < nav.shape[0]):
+                    break
+                if layers.binary_grid[v, u] or layers.clearance_map[v, u] <= clearance:
+                    break
+                clearance = layers.clearance_map[v, u]
+                if not layers.is_walkable(u, v):
+                    continue
+                if dest is not None and nav.finder.components[v, u] != nav.finder.components[dest[1], dest[0]]:
+                    break
+                # The centre of the exit cell can be just over six pixels
+                # away or point towards a pursuer. Its near edge stays in
+                # the same verified row or column, without cutting a corner.
+                offsets = ((0, 0), (.4, 0), (.4, -.4), (.4, .4)) if sweep else ((0, 0),)
+                for back, side in offsets:
+                    p = nav.pixel((u - back * dx - side * dy, v - back * dy + side * dx))
+                    if dist(start, p) <= 6 and nav.cell(p) == (u, v) and self.clear(start, p):
+                        yield p
+                break
+
     def retreat(self, me, threats, allies):
         """Choose a reachable step towards cover, avoiding further tower exposure."""
         from .navigation import Steering
@@ -304,6 +403,47 @@ class Field:
                     if route:
                         return self.path_intent(route, "tower_fallback", priority=100)
             return Steering("no_threat_location")
+        if not self.nav.layers.is_walkable(*start_cell) and me.screen and me.hp:
+            exits = [
+                p for p in self.margin_exits(start, start_cell)
+                if all(segment_distance(t, start, p) >= dist(start,t) - .1 for t in threats)
+            ]
+            if exits:
+                def safety(p):
+                    return (min((dist(t,p) for t in threats), default=0),
+                            -dist(self.home,p) if self.home else 0)
+                return self.path_intent((start,max(exits,key=safety)), "retreat_margin", priority=100)
+        # On the outside of a wall, maximizing the immediate distance gain
+        # towards home flips between opposite tangents. Prefer the first leg
+        # of a real path around the wall while it keeps a safe buffer.
+        blocked_corner = False
+        if (
+            self.home and not inside and me.screen and me.hp
+            and dist(start, self.home) > 25 and self.nav.layers.is_walkable(*start_cell)
+        ):
+            home_cell = self.nav.cell(self.home)
+            if home_cell and not self.nav.finder._line_of_sight(start_cell, home_cell):
+                route = self.safe_route(start, self.home)
+                if len(route) > 2 and dist(start, route[1]) > 2:
+                    blocked_corner = True
+                    # Re-evaluate after a short step, just like a direct
+                    # retreat. A pursuer beyond the corner can move too.
+                    k = min(1., 10 / dist(start, route[1]))
+                    dx, dy = (k * (b - a) for a, b in zip(start, route[1]))
+                    for angle in (0, pi / 8, -pi / 8, pi / 4, -pi / 4):
+                        step = (
+                            start[0] + dx * cos(angle) - dy * sin(angle),
+                            start[1] + dy * cos(angle) + dx * sin(angle),
+                        )
+                        cell = self.nav.cell(step)
+                        if (
+                            cell and cell != start_cell
+                            and self.nav.finder._line_of_sight(start_cell, cell)
+                            and self.clear(start, step)
+                            and all(segment_distance(t, start, step) >= min(35, dist(t, start) - .1)
+                                    for t in threats)
+                        ):
+                            return self.path_intent((start, step), "retreat_detour", priority=100)
         directions = []
         for p in ([self.home] if self.home else []) + refuges:
             directions.append((p[0] - start[0], p[1] - start[1]))
@@ -316,7 +456,7 @@ class Field:
                 (dist(p, a) for a in points), default=0
             )
 
-        best = None
+        best = escape = None
         for dx, dy in directions:
             n = hypot(dx, dy)
             if n < 1e-6:
@@ -347,6 +487,16 @@ class Field:
             )
             if inside:
                 score -= gain([t.point for t in inside], p) * 5
+            # Retain a legal escape if every homeward segment is blocked.
+            # Never cut across a wall, a hostile tower or a closer pursuer.
+            if threats and not inside:
+                clearance = -gain(threats, p)
+                if clearance > 0 and all(
+                    segment_distance(t, start, p) >= min(6, dist(t, start) - 0.1) for t in threats
+                ):
+                    value = (clearance, home)
+                    if escape is None or value > escape[0]:
+                        escape = value, p
             if self.home and home < 0 and not inside:
                 continue
             # A move towards home must not run straight through a nearby pursuer.
@@ -354,6 +504,13 @@ class Field:
                 score -= 55
             if best is None or score > best[0]:
                 best = score, p
+        if blocked_corner and escape and best and any(
+            segment_distance(t, start, best[1]) < min(35, dist(t, start) - .1)
+            for t in threats
+        ):
+            # The greedy fallback must not immediately turn back towards
+            # the pursuer that blocked the route around the wall.
+            return self.path_intent((start, escape[1]), "retreat_escape", priority=100)
         if best and (best[0] >= 0 or inside):
             return self.path_intent((start, best[1]), "retreat", priority=100)
         for endpoint in ([self.home] if self.home else []) + refuges:
@@ -364,7 +521,53 @@ class Field:
                     for t in threats
                 ):
                     return self.path_intent(route, "retreat_detour", priority=100)
+        if escape:
+            return self.path_intent((start, escape[1]), "retreat_escape", priority=100)
         return Steering("retreat_blocked")
+
+    def interpose(self, me, allies, enemies):
+        """Approach the line of fire from the friendly side. Never chase past an ally."""
+        from .navigation import Steering
+
+        if not self.nav or self.exposed or not me.map or not me.screen or not enemies:
+            return None
+
+        def locate(unit):
+            if not unit.screen:
+                return unit.map
+            return tuple(
+                p + (v - u) / s
+                for p, u, v, s in zip(me.map, me.screen, unit.screen, self.scale)
+            )
+
+        # Use the visible bar even if the portrait is covered. This only
+        # guides movement, never selects a recipient for an aimed skill.
+        options = []
+        for ally in allies:
+            if ally.confidence < .8 or ally.hp == 0 or not (ally.screen or ally.map):
+                continue
+            target = locate(ally)
+            if dist(me.map, target) > 43 or self.unsafe(target):
+                continue
+            nearby = [p for p in enemies if dist(p, target) < 45]
+            if not nearby or len(nearby) > 2:
+                continue
+            enemy = min(nearby, key=lambda p: dist(target, p))
+            separation = dist(enemy, target)
+            if separation < 4 or dist(me.map, enemy) < 5:
+                continue
+            options.append(((ally.hp or 100) + dist(me.map, target), target, enemy, separation))
+        if not options:
+            return None
+        _, target, enemy, separation = min(options)
+        offset = min(10, separation * .4)
+        goal = tuple(a + (b - a) * offset / separation for a, b in zip(target, enemy))
+        if dist(me.map, goal) <= 3:
+            return Steering("cover_hold")
+        path = self.safe_route(me.map, goal)
+        if path and sum(dist(a, b) for a, b in itertools.pairwise(path)) <= dist(me.map, goal) + 6:
+            return self.path_intent(path, "interpose")
+        return None
 
     def position(self, me, ally, enemies, config):
         """Stay behind the protected ally, away from the nearest hostile cluster."""

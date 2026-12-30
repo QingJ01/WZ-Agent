@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "map": "dbb177ddfaf7dae1b6b71d166794eb9d40dd23ff1e3a9e8e933b3ec25ab7a24a",
+  "sites": [
+    {
+      "kind": "base",
+      "team": "ally",
+      "x": 33,
+      "y": 325
+    },
+    {
+      "kind": "tower",
+      "team": "enemy",
+      "x": 124,
+      "y": 25,
+      "radius": 41
+    },
+    {
+      "kind": "tower",
+      "team": "enemy",
+      "x": 190,
+      "y": 24,
+      "radius": 41
+    },
+    {
+      "kind": "tower",
+      "team": "enemy",
+      "x": 260,
+      "y": 24,
+      "radius": 41
+    },
+    {
+      "kind": "tower",
+      "team": "enemy",
+      "x": 279,
+      "y": 68,
+      "radius": 41
+    },
+    {
+      "kind": "tower",
+      "team": "enemy",
+      "x": 239,
+      "y": 103,
+      "radius": 41
+    },
+    {
+      "kind": "tower",
+      "team": "enemy",
+      "x": 216,
+      "y": 144,
+      "radius": 41
+    },
+    {
+      "kind": "tower",
+      "team": "enemy",
+      "x": 323,
+      "y": 89,
+      "radius": 41
+    },
+    {
+      "kind": "tower",
+      "team": "enemy",
+      "x": 326,
+      "y": 150,
+      "radius": 41
+    },
+    {
+      "kind": "tower",
+      "team": "enemy",
+      "x": 323,
+      "y": 247,
+      "radius": 41
+    }
+  ]
+}

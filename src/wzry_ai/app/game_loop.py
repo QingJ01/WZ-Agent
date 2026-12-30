@@ -54,6 +54,8 @@ def configuration(layout, backend):
     }
     if os.environ.get("WZRY_HEROES"):
         options["heroes"] = [name.strip() for name in os.environ["WZRY_HEROES"].split(",")]
+    if options["practice"] and os.getenv("WZRY_RALLY"):
+        options["rally"] = tuple(map(int, os.environ["WZRY_RALLY"].split(",")))
     if os.environ.get("WZRY_AUTO_LEVEL_KEYS"):
         options["levels"] = [
             next(k for k, v in ACTION_KEYS.items() if v == key)
@@ -121,11 +123,19 @@ def make_vision(*, events=None, icons=None, paths=None, buy_template=None, arena
         ):
             raise ValueError(f"{name} 模板无效，应提供有明显特征的 12–150 像素局部图")
         button_templates[name] = tile
+    training_hud = None
+    if os.getenv("WZRY_PRACTICE_ALLIES"):
+        from wzry_ai.detection.phone import TrainingHUD
+
+        if not flag("WZRY_ONE_MATCH") or not flag("WZRY_PRACTICE_CONFIRMED"):
+            raise ValueError("手机阵容标定仅适用于已确认的单局训练")
+        training_hud = TrainingHUD([key.strip() for key in os.environ["WZRY_PRACTICE_ALLIES"].split(",")])
     return Vision(
+        training_hud=training_hud,
         events=flag("WZRY_EVENTS_ENABLED") if events is None else events,
         icons=flag("WZRY_ICONS_ENABLED", True) if icons is None else icons,
         paths=paths,
-        ui_hz=float(os.environ.get("WZRY_UI_HZ", "4")),
+        ui_hz=float(os.environ.get("WZRY_UI_HZ", "30" if flag("WZRY_ONE_MATCH") else "4")),
         event_hz=float(os.environ.get("WZRY_EVENT_HZ", "3")),
         button_templates=button_templates,
         arena=reader,

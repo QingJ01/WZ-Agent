@@ -77,6 +77,7 @@ def parser():
     p.add_argument("--mode", choices=("observe", "demo", "execute"), default="observe")
     p.add_argument("--scopes", default="", help="逗号分隔 ui,battle,maintenance,prepare")
     p.add_argument("--source", choices=("auto", "adb", "scrcpy"), default="auto")
+    p.add_argument("--one-match", action="store_true", help="仅本场手机练习，切换应用、结算或撤权时停止")
     p.add_argument("--duration", type=float, default=0)
     p.add_argument("--follow-model", help="跟随排序 JSON，仅对照")
     p.add_argument("--heroes", default=DEFAULT_HEROES)
@@ -120,6 +121,7 @@ def parser():
         output(p, True)
     p = command("arena-build", "从本地参考底图生成战场标定初稿")
     p.add_argument("sources", nargs="+")
+    p.add_argument("--arena-evidence", help="可选，已校准的倒塔及己方小兵图标目录")
     p.add_argument("--playfield", help="参考底图映射到的小地图左,上,右,下边界")
     p.add_argument(
         "--tower-radius", type=float, required=True, help="以小地图像素为单位，需依据目标画面校准"
@@ -272,10 +274,13 @@ def live(a):
         raise ValueError("设备或会话时限无效")
     if a.mode == "execute" and not a.layout:
         raise ValueError("执行前请先校准并指定 --layout")
+    if a.one_match and (not a.practice or a.source != "scrcpy" or a.mode != "execute"):
+        raise ValueError("单局控制需要 scrcpy、执行模式和练习确认")
     if a.output:
         _new(a.output)
     overrides = {
         "WZRY_FRAME_SOURCE": a.source,
+        "WZRY_ONE_MATCH": str(int(a.one_match)),
         "WZRY_RUN_MODE": a.mode,
         "WZRY_ADB_DEVICE": a.device.strip(),
         "WZRY_CONTROL_SCOPES": a.scopes,
@@ -443,6 +448,7 @@ def operate(a):
             NavigationMap.load(a.map_dir, expected=a.map_id),
             a.output,
             radius=a.tower_radius,
+            evidence=a.arena_evidence,
             roster=op.json_file(a.roster),
             slots=op.json_file(a.slots),
             rect=op.numbers(a.playfield, 4) if a.playfield else None,

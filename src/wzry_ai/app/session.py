@@ -107,6 +107,7 @@ class Session:
         self.releases = []
         self._last_release = None
         self._last_alert = ""
+        self.finish_reason = ""
         self.worker = self.supervisor.register("perception", self._perceive, cooldown=0.15)
         enable_events = getattr(vision, "enable_live_events", None)
         self.sampler = enable_events(self.supervisor) if enable_events else None
@@ -165,6 +166,7 @@ class Session:
             if cmd in ("pause", "observe", "stop"):
                 self.writer.stop()
             if cmd == "stop":
+                self.finish_reason = self.finish_reason or "操作员停止控制"
                 self.stop.set()
             elif cmd in {"preview_raw", "preview_overlay"}:
                 self.preview_raw = cmd == "preview_raw"
@@ -194,6 +196,14 @@ class Session:
         self._remember_release()
         if self.stop.is_set():
             return
+        guard = getattr(self.services, "practice_guard", None)
+        if guard:
+            if guard.error or now - guard.last_verified > 1.0:
+                self.writer.stop()
+                raise RuntimeError(guard.error or "游戏前台确认超时，已停止控制")
+            if self.writer.gate.revoked and self.writer.gate.options.mode == "execute":
+                self.stop.set()
+                return
         if now - self.worker.heartbeat > self.worker_timeout:
             raise RuntimeError("检测线程心跳超时，已停止控制")
         if not self.worker.is_alive():
@@ -205,6 +215,9 @@ class Session:
             raise RuntimeError("示范输入源已断开，停止采集")
         latest = self.hub.latest
         last = latest.at if latest else self.started_source
+        if guard and now - last > min(self.stream_timeout, 1.0):
+            self.writer.stop()
+            raise RuntimeError("单局练习断流，已停止控制")
         if now - last > self.stream_timeout:
             self.writer.stop()
             if self.counts["reconnects"] >= self.retries:
@@ -232,6 +245,7 @@ class Session:
             "unconfirmed_releases": self.releases.count("unconfirmed"),
             "workers": self.supervisor.get_status(),
             "revoked": self.writer.gate.revoked,
+            "finish_reason": self.finish_reason,
             "clock_basis": self.resources["clock_basis"],
             "battle_online_rate": (
                 round(self.counts["authorized_frames"] / self.counts["battle_frames"], 6)
@@ -282,6 +296,16 @@ class Session:
                         continue
                     before = monotonic()
                     d = self.engine.step(obs)
+                    guard = getattr(self.services, "practice_guard", None)
+                    if guard:
+                        if guard.error or monotonic() - guard.last_verified > 1.0:
+                            self.writer.stop()
+                            raise RuntimeError(guard.error or "前台确认超时")
+                        self.finish_reason = guard.finish_reason(obs, d, self.engine.heroes)
+                        if self.finish_reason:
+                            self.writer.stop()
+                            self.stop.set()
+                            break
                     decided = monotonic()
                     self.measure("decision", 1000 * (decided - before))
                     self._commands()

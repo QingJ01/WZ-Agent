@@ -26,6 +26,12 @@ python -m pytest -q
 
 装 `requirements-test.txt` 可运行基础套件。额外安装 Torch、scrcpy-client 及适配依赖可以验证训练和传输模拟。显示服务可用时测试会创建隐藏 Tk 窗口，Linux 可用 `xvfb-run -a python -m pytest -q`。所有构造的演示和模型请放临时目录。回放与训练的端到端命令见[学习流程](../docs/LEARNING.md)。
 
+## 手机训练的走 A 和遮挡回归
+
+`python -m pytest -q tests/test_basic_attack.py tests/test_camera_support.py tests/test_movement_continuity.py` 覆盖普攻与摇杆并发、队友闪现、头像重叠、长时间附身和落地撤退。
+
+如有对应的本机采集目录，可把 `WZRY_PHONE_CAPTURE_005645` 设为第十局 D 段目录，复核普攻键明暗。把 `WZRY_PHONE_CAPTURE_021843` 设为第十一局 F 段目录，可用原始检测框及小地图、技能和普攻键图片复核第 3284 至 3337 帧。回归测试使用测试用地图和模拟写入端，不会向手机发出操作。该测试只能证明输入序列符合预期，实际发送和命中须在手机上另行验收。
+
 ## P0–P2 干扰和证据
 
 ```sh
@@ -34,7 +40,7 @@ python -m pytest -q tests/test_arena_reader.py tests/test_field_tactics.py tests
 python -m pytest -q tests/test_portrait_reader.py tests/test_follow_learning.py
 ```
 
-从仓库根目录运行 `python -m tests.test_offline_matches --replicates 100` 可生成完整 JSON。将次数改为 20 可复现前 20 局。先把 `src` 加入 `PYTHONPATH`，例如在 macOS 或 Linux 使用 `export PYTHONPATH=src`，在 PowerShell 使用 `$env:PYTHONPATH="src"`。一次模拟为 6750 帧，时钟为 7.5 Hz，仅使用内存中的模拟设备。省略 `--replicates` 仍会跑固定故障、回城和多人反馈。更多命令见[完整验收](../docs/upgrade/P0-P2.md)。
+八项回归与内置地图计时可运行 `python -m tests.test_match_regressions`。从仓库根目录运行 `python -m tests.test_offline_matches --replicates 100 --bursts 40` 可生成完整 JSON。将次数改为 20 可复现前 20 局。先把 `src` 加入 `PYTHONPATH`，例如在 macOS 或 Linux 使用 `export PYTHONPATH=src`，在 PowerShell 使用 `$env:PYTHONPATH="src"`。一次模拟为 6750 帧，时钟为 7.5 Hz，仅使用内存中的模拟设备。省略 `--replicates` 仍会跑固定故障、回城和多人反馈。`--bursts` 增加成串误认、死亡复活、附身遮挡与敌人进出视野的组合场景。更多命令见[本轮复核](../docs/upgrade/REVIEW-2.md)。
 
 ## 定向测试
 
