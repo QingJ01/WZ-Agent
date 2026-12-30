@@ -205,11 +205,34 @@ class InterfaceReader:
         if score >= max(0.8, THRESHOLDS.get(name, 0.9)):
             return min(1.0, score), (x + u + w // 2, y + v + h // 2)
 
-    def observe(self, frame):
+    def observe(self, frame, *, battle_only=False):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         small = cv2.resize(gray, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
         matches = {}
         for name in self.templates:
+            if (
+                battle_only
+                and name not in BLOCKERS
+                and name
+                not in {
+                    "victory",
+                    "victory1",
+                    "defeat",
+                    "continue",
+                    "match_statistics",
+                    "stats",
+                    "return_to_the_room",
+                    "game_lobby",
+                    "battle",
+                    "ranking_support",
+                    "ranking_confirm",
+                    "match_confirm",
+                    "canyon_match",
+                    "VS",
+                    "select_hero",
+                }
+            ):
+                continue
             if ":" in name and "select_hero" not in matches:
                 continue
             hit = self._match(name, gray, small)

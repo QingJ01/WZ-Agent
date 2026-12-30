@@ -116,6 +116,9 @@ class Session:
             "layout": layout.fingerprint,
             "anonymous_device": self.hub.device,
             "frame_source": services.source,
+            "clock_basis": {"adb": "capture_start", "scrcpy": "decoded_callback"}.get(
+                services.source, "unknown"
+            ),
         }
         if demo:
             if services.gate.options.mode != "demo":
@@ -229,6 +232,15 @@ class Session:
             "unconfirmed_releases": self.releases.count("unconfirmed"),
             "workers": self.supervisor.get_status(),
             "revoked": self.writer.gate.revoked,
+            "clock_basis": self.resources["clock_basis"],
+            "battle_online_rate": (
+                round(self.counts["authorized_frames"] / self.counts["battle_frames"], 6)
+                if self.counts["battle_frames"]
+                else None
+            ),
+            "suspensions": self.writer.suspensions,
+            "recoveries": self.writer.recoveries,
+            "control": self.writer.status(),
             "input_drops": self.demo.dropped if self.demo else 0,
         }
 
@@ -253,7 +265,9 @@ class Session:
                     if self.stop.is_set() or duration and monotonic() - self.started >= duration:
                         break
                     try:
-                        frame, obs, ready = self.results.get(timeout=0.02)
+                        due = getattr(self.writer.transport, "button_due", -1)
+                        timeout = min(0.02, max(0.0, due - monotonic())) if due >= 0 else 0.02
+                        frame, obs, ready = self.results.get(timeout=timeout)
                     except Empty:
                         continue
                     self._commands()
@@ -266,14 +280,10 @@ class Session:
                         or frame.device != self.hub.device
                     ):
                         continue
-                    if any(
-                        obs.status.get(k) in {"error", "unavailable"}
-                        for k in ("ui", "minimap", "health")
-                    ):
-                        self.writer.stop()
                     before = monotonic()
                     d = self.engine.step(obs)
-                    self.measure("decision", 1000 * (monotonic() - before))
+                    decided = monotonic()
+                    self.measure("decision", 1000 * (decided - before))
                     self._commands()
                     if (
                         self.stop.is_set()
@@ -284,6 +294,14 @@ class Session:
                         continue
                     receipts = self.writer.apply(obs, d)
                     self.engine.feedback(obs, receipts)
+                    if (
+                        self.writer.gate.options.mode == "execute"
+                        and d.stage == "in_game"
+                        and d.episode >= 1
+                    ):
+                        self.counts["battle_frames"] += 1
+                        if self.writer.gate.allows("battle") and d.world.get("practice") is True:
+                            self.counts["authorized_frames"] += 1
                     self._remember_release()
                     self.counts["frames"] += 1
                     self.counts["blocked"] += bool(d.blocked)
@@ -296,14 +314,21 @@ class Session:
                     for k, v in obs.timing_ms.items():
                         self.measure(k, v)
                     self.measure("queue", 1000 * (before - ready))
-                    self.measure("frame_to_decision", 1000 * (before - obs.at))
+                    self.measure("frame_to_decision", 1000 * (decided - obs.at))
                     if self.demo:
                         if d.stage == "in_game" and d.hero and d.state and not d.blocked:
                             self.demo.enabled.set()
                         else:
                             self.demo.enabled.clear()
                     inputs = self.demo.drain() if self.demo else ()
-                    step = Step(obs, d, receipts, inputs)
+                    telemetry = {"decision_age_ms": round(max(0, 1000 * (decided - obs.at)), 3)}
+                    if self.writer.gate.options.mode == "execute":
+                        telemetry.update(
+                            authorized=self.writer.gate.allows("battle")
+                            and d.world.get("practice") is True,
+                            suspended=self.writer.gate.suspended,
+                        )
+                    step = Step(obs, d, receipts, inputs, telemetry=telemetry)
                     if trace:
                         trace.append(step)
                     if preview:

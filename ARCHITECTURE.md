@@ -47,13 +47,15 @@ flowchart TD
 
 ## 3. 感知与局势
 
-[contracts.py](src/wzry_ai/runtime/contracts.py) 定义了 Observation、Detection、Interface、Event、Intent、Decision 和 Receipt。Observation 携带每一路的有效性、观测龄和耗时。空检测、未调度、关闭、超时和失败有不同语义。缺失生命值或技能状态保持未知。
+[contracts.py](src/wzry_ai/runtime/contracts.py) 定义了 Observation、Detection、Interface、Event、MapCue、Intent、Decision 和 Receipt。Observation 携带每一路的有效性、观测龄和耗时。空检测、未调度、关闭、超时和失败有不同语义。缺失生命值或技能状态保持未知。
 
-[Vision](src/wzry_ai/detection/vision.py) 先归一画面，按 [模型清单](src/wzry_ai/config/model_manifest.py) 启用小地图和血条检测，可单独开启事件。UI 和事件默认按 4 Hz、3 Hz 调度。实时[事件采样器](src/wzry_ai/detection/event_sampler.py)由监督器管理，待处理帧和完成结果各一槽。切换身份、界面、代次或从暂停恢复后，旧结果失效。事件观测超过 500 毫秒丢弃，保命时限从源帧时刻算起。录像保持同步，实时轨迹则回放实际收到的观测。界面识别仅返回状态、可见控件与分数。图标和局部模板返回形态、就绪、链接、姿态等信号。明世隐链接对象需图标和连接线共同支持。
+[Vision](src/wzry_ai/detection/vision.py) 先归一画面，按 [模型清单](src/wzry_ai/config/model_manifest.py) 启用小地图和血条检测，可单独开启事件。UI 和事件默认按 4 Hz、3 Hz 调度。已在局内时，完整界面扫描间隔至少 1 秒，其间仍按 UI 频率检查阻断界面和结算。实时[事件采样器](src/wzry_ai/detection/event_sampler.py)由监督器管理，待处理帧和完成结果各一槽。切换身份、界面、代次或从暂停恢复后，旧结果失效。事件观测超过 500 毫秒丢弃，保命时限从源帧时刻算起。录像保持同步，实时轨迹则回放实际收到的观测。界面识别仅返回状态、可见控件与分数。图标和局部模板返回形态、就绪、链接、姿态等信号。明世隐链接对象需图标和连接线共同支持。
 
 [跟踪融合](src/wzry_ai/detection/fusion.py) 根据阵营、方向、距离和历史轨迹关联头像与血条。冲突或遮挡时允许匿名实体，避免硬认目标。事件进入开始、持续和结束时间线。无法归属的威胁不单独触发保命动作。事件反应默认关闭。
 
 [地图构建](src/wzry_ai/resources/maps.py) 将网格或多边形转换为版本化的二值图、膨胀层、距离层及导航派生数据。加载时校验版本、尺寸和各层内容。内置图绑定已核验的层，旧文本图不得混装。路径搜索先检查连通性，限制对角穿角。A* 预算耗尽后可用四邻域搜索补全。路径压缩和直接移动都需要检查沿途栅格。
+
+[战场读取器](src/wzry_ai/detection/arena.py) 校验操作员选定的地图指纹与模板，再读取站点、移动标记和 HUD。可选的[本局头像库](src/wzry_ai/detection/portraits.py)根据色环与已确认阵容补检。没有阵容时不猜人。`Observation.cues` 只记录事实，`arena_map` 绑定导航版本。回放读取这些数据，不采纳轨迹中的资源路径。
 
 ## 4. 一局如何推进
 
@@ -64,14 +66,26 @@ flowchart TD
 5. [仲裁](src/wzry_ai/control/arbiter.py) 检查动作格式、阶段、能力、互斥、触点并发和时效。候选只可重排三种已有进攻动作。ADB 单触点路径不并发。局内建议有效期上限 250 毫秒，UI 上限 450 毫秒。
 6. [Dispatcher](src/wzry_ai/control/dispatch.py) 再核对英雄、局号、请求顺序、画面、目标及可见控件。[Gate](src/wzry_ai/control/permissions.py) 将权限绑定设备、范围、线程和时限。撤销永久有效，仅能释放已持有的接触。反馈以请求号对齐。发送成功后仍要在后续帧验证，超时为未确认。明世隐换链还需实体 ID 一致。
 
+### 遮挡与恢复
+
+- [状态记忆](src/wzry_ai/battle/memory.py) 对小幅血量波动平滑，用 0.72 秒窗口检测趋势。受伤或近敌可打断回城。未观测到敌人时保留 6 秒带位置不确定性的威胁，只用于避险。确认附身、中心队友血条和小地图位置一致时可估计自身位置，宿主生命值始终归宿主。
+- [战场状态](src/wzry_ai/movement/field.py) 根据加载阶段和出生轨迹确认己方基地，或使用标定基地。敌塔未知时保留风险。追随、重聚及战斗站位逐段检查路线。己方兵线可作临时掩护，明确遭受塔攻击时优先脱离。短暂身份丢失会打断连续证据，同局同英雄重新确认后仍保留威胁与回城保护。
+- [瞄准](src/wzry_ai/control/aim.py) 根据当帧目标、关联置信度、射程和方向间隔判断是否允许拖动。只有经过标定的 scrcpy 才能执行。摇杆租期与按键释放分开调度。回执分别描述执行结果、技能形态和实际对象。
+- [挂起和恢复](src/wzry_ai/control/recovery.py) 在短暂误认、检测失败或动作过期时先释放输入。由 Dispatcher 重验原设备、代次、布局、局号、英雄、练习状态及范围，重新确认后只处理当前帧。主动停止、权限撤销、上下文改变、持续异常或释放失败都禁止自动恢复。
+
 ## 5. 回放与学习
 
 - [录像](src/wzry_ai/replay/video.py) 将帧序号与视频时间变成可重复观测。[播放器](src/wzry_ai/replay/player.py) 也可以从 v3 JSONL 直接读取观测。快退会重新构造并重演历史。新策略的建议与原始已发送回执分开保存，防止把另一套动作当成实测。
 - [轨迹格式](src/wzry_ai/replay/trace.py) 保存一行会话头和逐帧记录。按代次与帧号对齐比较，分别列出感知字段差异、动作、目标、阶段和拒绝原因。耗时抖动不计入感知内容差异。导出由 [redact.py](src/wzry_ai/replay/redact.py) 用允许字段重新生成，省略原始画面、输入和绝对时钟。
 - [采集](src/wzry_ai/learning/capture.py) 使用设备时间校准或目标窗口按键边沿。[样本审核](src/wzry_ai/learning/samples.py) 只匹配操作前的观测，区分人工、规则和模型。训练先分局，再拟合。检查点绑定特征版本、动作索引与报告。[版本库](src/wzry_ai/learning/candidates.py) 按内容归档、比对、回退。详见[学习流程](docs/LEARNING.md)。
 
+- [跟随排序](src/wzry_ai/learning/follow.py) 用人工移动弱标签训练，评估逻辑见 [follow_data.py](src/wzry_ai/learning/follow_data.py)。模型只接收局面副本，结果保存在 `follow_shadow`。不创建或改动任何动作。
+- [逐局报告](src/wzry_ai/replay/match_report.py) 用源时钟、健康状态、反馈、原始回执及授权遥测计算覆盖率和结果。轨迹格式仍为 v3。决策版本为 `practice-v4`。严格复算检查版本、配置、地图、技能模型及跟随模型，普通模式仍能读取旧观测。
+
 ## 6. 扩展与回归
 
-新增英雄时登记英雄键、显示名、允许动作、界面模板和策略工厂，增加保护、禁止和跨局测试。新增模型时登记来源、文件哈希、标签摘要和输入约束，补错误角色与禁用路径测试。新增布局或地图版本时补往返与错版测试。所有新环境变量同步 [.env.example](.env.example) 和 [配置表](docs/CONFIGURATION.md)。
+新增英雄时在 [hero_profiles.py](src/wzry_ai/config/hero_profiles.py) 声明英雄键、名称、排序、策略类名、技能类型、射程、站位和信号条件。在 [support_policy_v2.py](src/wzry_ai/skills/support_policy_v2.py) 实现策略并提供界面模板。注册表、配置、图标条件、选人顺序和入口白名单从描述生成。新手势仍需单独定义识别、校准和发送检查，增加保护、禁止和跨局测试。
+
+新增模型时登记来源、文件哈希、标签摘要和输入约束，补错误角色与禁用路径测试。新增布局或地图版本时补往返与错版测试。所有新环境变量同步 [.env.example](.env.example) 和 [配置表](docs/CONFIGURATION.md)。
 
 `utils/frame_manager.py`、旧技能线程和旧训练函数用于兼容现有导入。新实时主循环只使用上文的会话、每局引擎和写入路径。变更时从主入口追踪真实调用，并执行[分层回归](tests/README.md)。

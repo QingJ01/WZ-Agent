@@ -1,5 +1,7 @@
 # M0–M4 实现与验收
 
+> 本页记录 M0–M4 交付时的行为和基准。后续 17 项改动、适用条件和复跑结果见 [P0–P2](P0-P2.md)。
+
 在基线 `ea0711fe16cfa6dd03553483882a02e41c6bafcc` 上完成 [PR01–PR18](DELIVERY.md) 对应的本地实现。编号沿用任务清单，没有创建远端 PR。下面区分代码、离线测试、模拟设备和真实视觉权重。Windows、MuMu、Android 实机、远端 CI、发布包与 M5 的长时间运行签收仍待验证。
 
 [快速开始](../../README.md) · [运行架构](../../ARCHITECTURE.md) · [控制台](../GUI.md) · [资源与地图](../RESOURCES.md) · [学习与回退](../LEARNING.md) · [资料评审](REFERENCE_AUDIT.md)

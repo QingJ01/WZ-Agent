@@ -56,6 +56,7 @@ class Layout:
     joystick: tuple[int, int, int] = (288, 885, 108)
     state_roi: Rect | None = None
     tether_dy: int = 104
+    aim_radius: int = 0
 
     def __post_init__(self):
         if self.version != 1:
@@ -92,6 +93,14 @@ class Layout:
             _inside(self.state_roi, SCREEN)
         if type(self.tether_dy) is not int or not 0 <= self.tether_dy <= 300:
             raise ValueError("连线相对血条的垂直偏移应为 0–300 像素")
+        r = self.aim_radius
+        if type(r) is not int or r != 0 and not 24 <= r <= 128:
+            raise ValueError("定向拖动半径应为 0 或 24–128 像素")
+        if r:
+            for key in ("q", "e", "r"):
+                x, y = self.taps[key]
+                if not (r <= x < 1920 - r and r <= y < 1080 - r):
+                    raise ValueError("技能拖动区域越界")
         _inside(self.content, self.video)
         _inside(self.minimap, SCREEN)
 
@@ -106,7 +115,10 @@ class Layout:
 
     @property
     def fingerprint(self) -> str:
-        return sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()[:16]
+        data = asdict(self)
+        if not self.aim_radius:
+            data.pop("aim_radius")  # preserve existing tap-only calibrations
+        return sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
     def save(self, path: str | Path) -> None:
         dest = Path(path)

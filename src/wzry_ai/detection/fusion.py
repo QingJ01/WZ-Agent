@@ -82,6 +82,48 @@ def _assign(costs, gap):
     }
 
 
+def project_from_host(entities, host, scale):
+    """Associate opponents in the current frame from an independently located host."""
+    costs = []
+    for i, icon in enumerate(entities):
+        if (
+            icon.team != "enemy"
+            or not icon.map
+            or icon.screen
+            or not icon.key
+            or icon.confidence < 0.9
+        ):
+            continue
+        expected = tuple(
+            p + (q - r) * s for p, q, r, s in zip(host.screen, icon.map, host.map, scale)
+        )
+        for j, bar in enumerate(entities):
+            if bar.team != "enemy" or bar.map or not bar.screen or bar.confidence < 0.9:
+                continue
+            if bar.key and bar.key != icon.key:
+                continue
+            error = dist(expected, bar.screen)
+            if error <= 75:
+                costs.append((error, i, j))
+    # A second candidate on either axis can veto a match. Never use past HP
+    # or a predicted position by itself to grant a target.
+    paired = _assign(costs, 36.0)
+    used = set()
+    result = list(entities)
+    for i, (j, error) in paired.items():
+        icon, bar = entities[i], entities[j]
+        result[i] = replace(
+            icon,
+            screen=bar.screen,
+            hp=bar.hp,
+            source="both",
+            confidence=min(icon.confidence, bar.confidence),
+            association=round(1 - error / 150, 3),
+        )
+        used.add(j)
+    return [e for j, e in enumerate(result) if j not in used]
+
+
 class Tracker:
     def __init__(self, *, ttl=1.0, scale=(MINIMAP_SCALE_X, MINIMAP_SCALE_Y)):
         self.scale = scale

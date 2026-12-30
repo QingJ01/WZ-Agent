@@ -90,10 +90,13 @@ class YaoDecisionBrain:
         is_attached = state.yao_state == "attached"
         is_deer = state.yao_state == "deer"
 
-        if is_deer and cooldowns.q_ready:
-            actions.append(
-                YaoAction("cast_q", "deer_state_escape", 100)
-            )
+        if (
+            is_deer
+            and cooldowns.q_ready
+            and cooldowns.r_ready
+            and self._select_attach_target(state) is not None
+        ):
+            actions.append(YaoAction("cast_q", "deer_to_attach", 100))
 
         allow_defensive = policy in (
             "aggressive",
@@ -119,7 +122,7 @@ class YaoDecisionBrain:
                 )
             )
 
-        if self._allow_offensive(state, policy):
+        if not is_deer and self._allow_offensive(state, policy):
             self._add_offensive_actions(state, actions)
 
         if is_attached:

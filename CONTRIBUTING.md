@@ -46,6 +46,8 @@ python -m pytest tests/test_gui_launcher.py tests/test_human_demo.py tests/test_
 
 ---
 
+涉及控制和决策时，按[评审复跑说明](docs/upgrade/P0-P2.md)检查误认、断流、过期、错误选中与未知反馈。变更跟随特征时同时更新版本、分区测试、回放资源校验和[指标定义](docs/LEARNING.md)。演示数据、私有战场模板、名单和跟随模型保存在忽略的 `logs/` 下。
+
 ## 代码规范
 
 - 设备输入走 `control/dispatch.py` 和 `control/permissions.py`。新建议需要覆盖拒绝、撤销、过期和释放路径

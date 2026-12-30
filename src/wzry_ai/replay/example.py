@@ -188,3 +188,68 @@ def generate_example(folder, *, training=True):
     }
     dump_json(root / "example.json", info)
     return info
+
+
+def follow_example(folder, *, games=15, seed=3969):
+    """Simulated human joystick changes. Does not use the engine's choices as gold."""
+    from math import cos, sin, pi
+    import random
+
+    if not 3 <= games <= 300:
+        raise ValueError("跟随示例应为 3–300 局")
+    root = Path(folder)
+    root.mkdir(parents=True, exist_ok=False)
+    rng = random.Random(seed)
+    for g in range(games):
+        engine = Engine(practice=True)
+        resources = {**engine.resources, "synthetic": True, "layout": LAYOUT.fingerprint}
+        with TraceWriter(
+            root / f"follow-{g:03d}.jsonl",
+            resources,
+            mode="demo",
+            session=f"synthetic-follow-{seed}-{g}",
+        ) as writer:
+            offset = rng.uniform(-pi, pi)
+            phase = rng.randrange(3)
+            for n in range(1, 33):
+                at = n / 8.0
+                origin = (110 + 4 * cos(n / 7), 139 + 4 * sin(n / 7))
+                x, y = origin
+                maps = [Detection("self", x, y, "yao")]
+                bars = [Detection("self", 950, 495, hp=rng.uniform(60, 100))]
+                choices = []
+                for j, key in enumerate(("houyi", "liubei", "zhouyv")):
+                    theta = offset + j * 2 * pi / 3 + 0.04 * n + rng.uniform(-0.05, 0.05)
+                    u, v = cos(theta), sin(theta)
+                    radius = rng.uniform(11, 18)
+                    hp = rng.uniform(27, 42) if (n // 4 + phase) % 3 == j else rng.uniform(62, 100)
+                    maps.append(Detection("ally", x + radius * u, y + radius * v, key))
+                    bars.append(
+                        Detection("ally", 950 + radius * u * 19, 495 + radius * v * 19, hp=hp)
+                    )
+                    choices.append((hp, u, v))
+                obs = Observation(
+                    n,
+                    at,
+                    layout=LAYOUT.fingerprint,
+                    ui=Interface("in_game", 0.99, source="synthetic"),
+                    minimap=tuple(maps),
+                    bars=tuple(bars),
+                    signals={"form": "normal", "r": "cooldown"},
+                )
+                d = engine.step(obs)
+                _, dx, dy = min(choices)
+                inputs = (
+                    (
+                        {
+                            "source": "manual",
+                            "at": at + 0.02,
+                            "action": "move",
+                            "payload": {"clock_verified": True, "dx": dx, "dy": dy},
+                        },
+                    )
+                    if n > 1
+                    else ()
+                )
+                writer.append(Step(obs, d, inputs=inputs))
+    return dict(synthetic=True, shadow_only=True, games=games, frames=games * 32, device_writes=0)

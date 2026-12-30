@@ -12,7 +12,6 @@
 from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Tuple
 from math import sqrt
-import time
 from wzry_ai.utils.logging_utils import get_logger
 
 logger = get_logger(__name__)
@@ -77,6 +76,14 @@ class WorldState:
     enemies: List[EntityState] = field(default_factory=list)
     enemy_count: int = 0  # 附近敌人数量
     teammate_count: int = 0  # 附近队友数量
+    elapsed: float = 0.0
+    home: Optional[Tuple[float, float]] = None
+    towers: tuple = ()
+    minions: tuple = ()
+    objectives: tuple = ()
+    recent_enemies: tuple = ()
+    tower_danger: bool = False
+    outnumbered: bool = False
 
 
 class WorldStateBuilder:
@@ -168,8 +175,7 @@ class WorldStateBuilder:
         if is_attached:
             effective_self_health = 100  # 附身时无法获取自身血量，设为默认值
 
-        # 计算自身速度和血量变化率
-        self_velocity = (0.0, 0.0)
+        # 计算自身血量变化率
         self_health_delta = 0.0
 
         if (
@@ -177,15 +183,10 @@ class WorldStateBuilder:
             and effective_self_health is not None
             and self._prev_self is not None
         ):
-            prev_pos, prev_health, prev_time = self._prev_self
+            _, prev_health, prev_time = self._prev_self
             dt = current_time - prev_time
 
             if dt >= 0.001:  # 防止除零
-                # 计算速度
-                self_velocity = (
-                    (self_pos[0] - prev_pos[0]) / dt,
-                    (self_pos[1] - prev_pos[1]) / dt,
-                )
                 # 计算血量变化率
                 self_health_delta = (effective_self_health - prev_health) / dt
 

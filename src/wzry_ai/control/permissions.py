@@ -79,6 +79,7 @@ class Gate:
     def __init__(self, options: RunOptions):
         self.options = options
         self._revoked = Event()
+        self._suspended = Event()
 
     @property
     def revoked(self) -> bool:
@@ -87,8 +88,19 @@ class Gate:
     def revoke(self) -> None:
         self._revoked.set()
 
+    @property
+    def suspended(self) -> bool:
+        return self._suspended.is_set() and not self.revoked
+
+    def suspend(self):
+        self._suspended.set()
+
+    def resume_verified(self):
+        # Never resets a revoked grant, even if stop races with recovery.
+        self._suspended.clear()
+
     def allows(self, scope: str) -> bool:
-        return not self.revoked and scope in self.options.scopes
+        return not self.revoked and not self.suspended and scope in self.options.scopes
 
     @contextmanager
     def authorize(
@@ -115,7 +127,7 @@ def permitted(scope: str, device: str | None = None, *, release: bool = False) -
         return False
     if release:
         return True
-    return not grant.cleanup and not grant.gate.revoked and monotonic() <= grant.until
+    return not grant.cleanup and grant.gate.allows(scope) and monotonic() <= grant.until
 
 
 def key_scope(key: str) -> str:

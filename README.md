@@ -2,7 +2,7 @@
 
 用于研究王者荣耀 5v5 人机练习中的画面识别、辅助英雄决策与模仿学习。请在获得授权、符合平台规则且不会影响其他玩家的环境中使用。默认只观察。没有手机、检测权重或显卡也能回放规则、审阅样本、验证导航。
 
-[本轮实现与验收](docs/upgrade/IMPLEMENTATION.md) · [架构](ARCHITECTURE.md) · [安装](docs/INSTALLATION.md) · [中文控制台](docs/GUI.md) · [文档索引](docs/README.md)
+[P0–P2 修复与离线验收](docs/upgrade/P0-P2.md) · [M0–M4 初版验收](docs/upgrade/IMPLEMENTATION.md) · [架构](ARCHITECTURE.md) · [安装](docs/INSTALLATION.md) · [中文控制台](docs/GUI.md) · [文档索引](docs/README.md)
 
 ## 先跑一次三英雄回放
 
@@ -14,6 +14,7 @@ python scripts/wz.py check --offline
 python scripts/wz.py example -o logs/tutorial
 python scripts/wz.py replay logs/tutorial/practice.jsonl --require-match -o logs/recomputed.jsonl
 python scripts/wz.py compare logs/tutorial/practice.jsonl logs/recomputed.jsonl --strict
+python scripts/wz.py match-report logs/recomputed.jsonl -o logs/tutorial/matches.json
 ```
 
 示例生成 167 帧合成轨迹、一份布局和两组各 10 局的教学数据。比较报告应显示 `changed=0`、`perception_changed=0`。再次运行请更换输出名。示例仅用于验证流程，不能作为产品质量或模型接管的依据。
@@ -28,6 +29,12 @@ python scripts/wz.py compare logs/tutorial/practice.jsonl logs/recomputed.jsonl 
 | 感知与资源 | 387 类小地图、3 类血条、可选 8 类事件。头像审核、数据集生成、地图版本校验、跟踪融合 | 未见过的对局、皮肤、照明、分辨率和真实标注集 |
 | 练习规则 | 28 个界面状态登记。瑶、蔡文姬、明世隐按局切换。跟随与保护分开评分，导航、施法和维护统一仲裁 | 仍缺 3 个界面的专用模板。未知界面暂停操作。完整三局设备验证待做 |
 | 学习与版本 | 人工示范和规则日志分开训练，按局拆分，冻结清单，在人工保留集比较。默认旁路，仅瑶的三个进攻动作可申请重排 | 缺合格人工保留集，未启用任何学习模型 |
+
+### 评审后的变化
+
+单帧误认或动作过期时先松手，满足原授权和同局条件后须连续三帧通过检查。主动暂停、停止和断流仍会永久撤销本次权限。附身后可用可信宿主位置估算距离。回城会核对血量趋势、近期敌情和塔风险。
+
+多人定向需要已校准的 scrcpy 双触点。拖动、[战场标定与阵容补检](docs/RESOURCES.md)默认关闭。[跟随模型](docs/LEARNING.md)只做对照。使用示例、现有素材和模拟设备的结果见 [17 项复核](docs/upgrade/P0-P2.md)。实机选中率、胜率和完整对局仍未测量。
 
 ## 接入本地画面
 

@@ -47,6 +47,7 @@ def configuration(layout, backend):
 
     options = {
         "concurrent": backend != "adb",
+        "aim": backend == "scrcpy" and layout.aim_radius > 0,
         "scale": (1920 / layout.view[0], 1080 / layout.view[1]),
         "practice": flag("WZRY_PRACTICE_CONFIRMED"),
         "react_to_events": flag("WZRY_EVENT_REACTIONS"),
@@ -62,6 +63,13 @@ def configuration(layout, backend):
         options["nav"] = NavigationMap.load(
             os.environ.get("WZRY_MAP_DIR"), expected=os.environ.get("WZRY_MAP_ID")
         )
+    if os.getenv("WZRY_FOLLOW_MODEL"):
+        from wzry_ai.learning.follow import Ranker
+
+        try:
+            options["follow_ranker"] = Ranker.open(os.environ["WZRY_FOLLOW_MODEL"])
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("跟随旁路未启用 (%s)", type(exc).__name__)
     if flag("WZRY_HUMAN_POLICY_ENABLED"):
         try:
             from wzry_ai.learning.candidates import candidate_from_env
@@ -72,9 +80,23 @@ def configuration(layout, backend):
     return Engine(**options)
 
 
-def make_vision(*, events=None, icons=None, paths=None, buy_template=None):
+def make_vision(*, events=None, icons=None, paths=None, buy_template=None, arena=None, nav=None):
     from wzry_ai.detection.vision import Vision
 
+    if arena is None:
+        arena = os.environ.get("WZRY_ARENA")
+    reader = None
+    if arena:
+        from wzry_ai.detection.arena import ArenaReader
+        from wzry_ai.resources.maps import NavigationMap
+
+        reader = ArenaReader(
+            arena,
+            nav
+            or NavigationMap.load(
+                os.environ.get("WZRY_MAP_DIR"), expected=os.environ.get("WZRY_MAP_ID")
+            ),
+        )
     button_templates = {}
     if buy_template is None:
         buy_template = os.environ.get("WZRY_BUY_TEMPLATE")
@@ -106,6 +128,7 @@ def make_vision(*, events=None, icons=None, paths=None, buy_template=None):
         ui_hz=float(os.environ.get("WZRY_UI_HZ", "4")),
         event_hz=float(os.environ.get("WZRY_EVENT_HZ", "3")),
         button_templates=button_templates,
+        arena=reader,
     )
 
 
@@ -186,7 +209,9 @@ def preview_sink(session):
                     "episode": d.episode,
                     "mode": options.mode,
                     "scopes": sorted(options.scopes),
-                    "preview": ("raw" if session.preview_raw else "overlay") if live.enabled else "off",
+                    "preview": ("raw" if session.preview_raw else "overlay")
+                    if live.enabled
+                    else "off",
                     "age_ms": round((now - obs.at) * 1000, 1),
                     "skipped": session.cursor.skipped,
                     "overwritten": session.counts["overwritten"],
@@ -195,11 +220,13 @@ def preview_sink(session):
                     "input_drops": session.demo.dropped if session.demo else 0,
                     "world": d.world,
                     "candidate": d.candidate,
+                    "follow_shadow": d.world.get("follow_shadow"),
                     "blocked": d.blocked,
                     "actions": [i.action for i in d.accepted],
                     "rejected": d.rejected,
                     "receipts": [asdict(r) for r in preview.step.receipts],
                     "revoked": session.writer.gate.revoked,
+                    "control": session.writer.status(),
                     "source": session.services.source,
                 },
             )

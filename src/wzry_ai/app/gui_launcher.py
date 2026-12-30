@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from wzry_ai.config.hero_profiles import DEFAULT_HEROES
+
 import json
 import os
 import queue
@@ -193,9 +195,11 @@ class RuntimeLaunchConfig:
     layout_path: str = ""
     live_preview: bool = False
     practice: bool = False
-    heroes: str = "yao,caiwenji,mingshiyin"
+    heroes: str = DEFAULT_HEROES
     map_dir: str = ""
     map_id: str = ""
+    arena: str = ""
+    follow_model: str = ""
     buy_template: str = ""
     policy_registry: str = ""
     policy_actions: str = ""
@@ -479,6 +483,8 @@ def build_runtime_environment(
         "WZRY_LAYOUT",
         "WZRY_MAP_DIR",
         "WZRY_MAP_ID",
+        "WZRY_ARENA",
+        "WZRY_FOLLOW_MODEL",
         "WZRY_BUY_TEMPLATE",
         "WZRY_TOUCH_SIZE",
         "WZRY_TOUCH_RAW_SIZE",
@@ -490,6 +496,8 @@ def build_runtime_environment(
         ("WZRY_LAYOUT", config.layout_path),
         ("WZRY_MAP_DIR", config.map_dir),
         ("WZRY_MAP_ID", config.map_id),
+        ("WZRY_ARENA", config.arena),
+        ("WZRY_FOLLOW_MODEL", config.follow_model),
         ("WZRY_BUY_TEMPLATE", config.buy_template),
         ("WZRY_POLICY_REGISTRY", config.policy_registry),
     ):
@@ -594,12 +602,21 @@ def validate_runtime_config(config: RuntimeLaunchConfig) -> str | None:
         PracticeFlow([s.strip() for s in config.heroes.split(",")])
         if config.layout_path:
             verify_layout(Layout.load(_resolve_config_path(config.repo_root, config.layout_path)))
-        if config.map_dir:
+        if config.follow_model:
+            from wzry_ai.learning.follow import Ranker
+
+            Ranker.open(_resolve_config_path(config.repo_root, config.follow_model))
+        if config.map_dir or config.map_id or config.arena:
             from wzry_ai.resources.maps import NavigationMap
 
-            NavigationMap.load(
-                _resolve_config_path(config.repo_root, config.map_dir), expected=config.map_id
+            nav = NavigationMap.load(
+                _resolve_config_path(config.repo_root, config.map_dir) if config.map_dir else None,
+                expected=config.map_id,
             )
+            if config.arena:
+                from wzry_ai.detection.arena import ArenaReader
+
+                ArenaReader(_resolve_config_path(config.repo_root, config.arena), nav)
     except (TypeError, ValueError, KeyError, OSError) as exc:
         return str(exc)
     for label_key, raw_path in (

@@ -65,6 +65,7 @@ class ReviewPanels:
         )
         self.entry(nav, "已选地图目录", self.map_dir, "dir")
         self.entry(nav, "预期版本", self.map_id)
+        self.entry(nav, "战场标定 JSON", self.arena, "file")
         self.entry(nav, "购买按钮模板", self.buy, "file")
         self.map_text = self.output(nav, 4)
 
@@ -193,6 +194,9 @@ class ReviewPanels:
         panel = self.tab("数据复核")
         self.audit_dir = self.var("logs/human_demos")
         self.audit_source = self.var("全部")
+        self.follow_reviews = self.var()
+        self.reviewing_follow = False
+        self.action_options = (*ACTION_NAMES, "exclude")
         self.filter_names = {"全部": None, "人工": "human", "规则": "rule", "模型": "model"}
         self.review_action = self.var()
         self.review_note = self.var()
@@ -212,17 +216,25 @@ class ReviewPanels:
             state="readonly",
             width=10,
         ).pack(side="left")
+        self.entry(panel, "跟随纠错文件", self.follow_reviews, "new.json")
+        self.buttons(
+            panel,
+            ("审核跟随示范", self.audit_follow),
+            ("训练跟随对照", self.train_follow),
+            ("复评跟随留出局", self.evaluate_follow),
+        )
         self.audit_status = self.var("原始记录只读。选择一行查看局面，纠错或剔除需要说明原因。")
         self.label(panel, variable=self.audit_status, width=960)
         row = self.ttk.Frame(panel)
         row.pack(fill="x", pady=5)
-        self.ttk.Combobox(
+        self.label_box = self.ttk.Combobox(
             row,
             textvariable=self.review_action,
-            values=(*ACTION_NAMES, "exclude"),
+            values=self.action_options,
             state="readonly",
-            width=19,
-        ).pack(side="left")
+            width=22,
+        )
+        self.label_box.pack(side="left")
         self.ttk.Label(row, text="   复核原因   ").pack(side="left")
         self.ttk.Entry(row, textvariable=self.review_note).pack(side="left", fill="x", expand=True)
         self.ttk.Button(row, text="保存纠错", command=lambda: self._guard(self.correct)).pack(
@@ -251,6 +263,9 @@ class ReviewPanels:
             reviews = None
 
         def display(result):
+            self.reviewing_follow = False
+            self.label_box.configure(values=self.action_options)
+            self.review_action.set("")
             self.samples = result.samples
             self.sample_list.delete(0, "end")
             for s in result.samples:
@@ -272,6 +287,69 @@ class ReviewPanels:
             display,
         )
 
+    def follow_inputs(self):
+        paths = self.paths(self.audit_dir)
+        reviews = self.path(self.follow_reviews, True)
+        return paths, reviews if reviews and reviews.exists() else None
+
+    def audit_follow(self):
+        from wzry_ai.learning.follow_data import audit
+
+        paths, reviews = self.follow_inputs()
+
+        def display(result):
+            parts, r = result
+            self.reviewing_follow = True
+            self.samples = []
+            self.label_box.configure(values=())
+            self.review_action.set("")
+            self.sample_list.delete(0, "end")
+            for title, group in (("训练", "train"), ("验证", "dev"), ("留出", "test")):
+                for s in parts[group]:
+                    self.samples.append(s)
+                    self.sample_list.insert(
+                        "end",
+                        f"{title} · {s.episode[:6]} · {s.frame} · {s.action} {'✓' if s.corrected else ''}",
+                    )
+            self.audit_status.set(
+                f"跟随方向 · {r['episodes']} 局 · {r['samples']} 条 · 已更正 {r['corrected']} · 合成 {r['synthetic']}。"
+                "选择一行复核目标。训练仅用于对照。"
+            )
+            self.show(self.audit_text, {k: v for k, v in r.items() if k != "partition"})
+
+        self.submit("审核跟随方向", lambda: audit(paths, reviews=reviews), display)
+
+    def train_follow(self):
+        from wzry_ai.learning.follow_data import train
+
+        paths, reviews = self.follow_inputs()
+        dest = self.app._resolve_user_path(self.fresh_name("follow"))
+
+        def display(report):
+            self.follow_model.set(str(dest / "model.json"))
+            self.audit_status.set(f"跟随对照已生成 · {dest} · 仅比较，不改变动作")
+            self.show(self.audit_text, {k: v for k, v in report.items() if k != "partition"})
+
+        self.submit("训练跟随对照", lambda: train(paths, dest, reviews=reviews), display)
+
+    def evaluate_follow(self):
+        from wzry_ai.learning.follow_data import evaluate_saved
+
+        paths, reviews = self.follow_inputs()
+        model = self.path(self.follow_model)
+
+        def display(result):
+            self.audit_status.set(
+                f"已复评 {result['test']['samples']} 条留出方向 · 仅比较，不改变动作"
+            )
+            self.show(self.audit_text, result)
+
+        self.submit(
+            "复评跟随留出局",
+            lambda: evaluate_saved(paths, model, model.with_name("split.json"), reviews=reviews),
+            display,
+        )
+
     def selected(self):
         selected = self.sample_list.curselection()
         if not selected:
@@ -284,6 +362,20 @@ class ReviewPanels:
         s = self.selected()
         self.review_action.set(s.action)
         self.review_note.set("")
+        if self.reviewing_follow:
+            from wzry_ai.learning.follow import FEATURES
+
+            self.label_box.configure(values=(*s.features, "exclude"))
+            self.show(
+                self.audit_text,
+                {
+                    **s.summary(),
+                    "候选特征": {
+                        k: dict(zip(FEATURES, values)) for k, values in s.features.items()
+                    },
+                },
+            )
+            return
         self.show(
             self.audit_text,
             {
@@ -302,6 +394,19 @@ class ReviewPanels:
 
         sample = self.selected()
         name = self.review_action.get()
+        if self.reviewing_follow:
+            from wzry_ai.learning.follow_data import correct as correct_follow
+
+            if not self.follow_reviews.get().strip():
+                self.follow_reviews.set(self.fresh_name("follow-review", ".json"))
+            path = self.path(self.follow_reviews)
+            reason = self.review_note.get()
+            self.submit(
+                "保存跟随复核",
+                lambda: correct_follow(path, sample, "exclude" if exclude else name, reason),
+                lambda _: self.audit_follow(),
+            )
+            return
         if not self.reviews.get().strip():
             self.reviews.set(self.fresh_name("reviews", ".json"))
         path = self.path(self.reviews)
@@ -313,6 +418,8 @@ class ReviewPanels:
         )
 
     def to_training(self):
+        if self.reviewing_follow:
+            raise ValueError("跟随样本请使用“训练跟随对照”")
         items = self.paths(self.audit_dir)
         kinds = {s.source for s in self.samples}
         if len(items) != 1 or len(kinds) != 1 or not kinds <= {"human", "rule"}:
@@ -328,6 +435,7 @@ class ReviewPanels:
         self.models = self.var()
         self.eval_path = self.var("logs/human_demos")
         self.comparison = self.var(self.fresh_name("comparison", ".json"))
+        self.entry(page, "跟随模型（仅对照）", self.follow_model, "file")
         self.entry(page, "候选文件", self.models, "multiple")
         self.entry(page, "人工留出数据", self.eval_path, "dir")
         self.entry(page, "评估报告输出", self.comparison, "new.json")

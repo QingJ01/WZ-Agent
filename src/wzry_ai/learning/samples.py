@@ -337,7 +337,13 @@ def _trace(path, counts, excluded, window, *, stream=None):
                 name = "no_op"
             if name == "attach_teammate" and key != "yao":
                 name = "cast_r"
-            if name not in (*ACTION_NAMES, "cast_r"):
+            if (
+                name == "attach_teammate"
+                and key == "yao"
+                and prior["world"].get("form") == "attached"
+            ):
+                name = "detach"
+            if name not in (*ACTION_NAMES, "cast_r", "detach"):
                 excluded["unknown_action" if name else "unlabelled"] += 1
                 continue
             if obs["frame"] not in labelled:

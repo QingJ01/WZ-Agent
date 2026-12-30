@@ -31,21 +31,79 @@ class Targets:
         self.target = None
         self.last_change = self.last_seen = -100.0
         self.switches = 0
+        self.previous = {}
+        self.excluded_until = {}
+        self.candidates = []
 
-    def choose(self, me, allies, at, health_rates):
+    def choose(self, me, allies, at, health_rates, *, field=None, enemies=()):
         scores = {}
         visible = [
             a
             for a in allies
             if a.hp != 0 and a.confidence >= 0.8 and delta(me, a, self.scale) is not None
         ]
-        known = [a for a in visible if a.key]
+        excluded = {}
+        rows = {}
+        self.excluded_until = {k: t for k, t in self.excluded_until.items() if t > at}
         for a in visible:
+            key = a.key or a.id
+            prev = self.previous.get(key)
+            jump = 0.0
+            if a.map and prev and 0 < at - prev[0] < 1.1:
+                jump = dist(a.map, prev[1])
+                if jump > max(65, 80 * (at - prev[0])):
+                    self.excluded_until[key] = at + 3
+            if key in self.excluded_until:
+                excluded[a.id] = "jump"
+            elif field and a.map:
+                if field.home and dist(a.map, field.home) < 18 and dist(me.map, field.home) > 25:
+                    excluded[a.id] = "base"
+                elif any(dist(a.map, c.point) < 6 for c in field.recalls):
+                    excluded[a.id] = "recalling"
+                elif field.unsafe(a.map):
+                    excluded[a.id] = "tower"
+            if a.id in excluded:
+                continue
             name = get_hero_chinese(a.key)
             rank = self.priorities.index(name) if name in self.priorities else len(self.priorities)
             preference = 1.0 - rank / max(1, len(self.priorities))
             near = 1 / (1 + distance(me, a, self.scale) / 550)
-            scores[a.id] = round(0.58 * preference + 0.37 * near + 0.05 * a.confidence, 4)
+            # Movement follows current fights. Protection is independently ranked.
+            pressure = min(3, sum(distance(a, e, self.scale) < 800 for e in enemies)) / 3
+            hurt = min(1.0, max(0.0, -health_rates.get(a.id, 0) / 35))
+            hp = (a.hp if a.hp is not None else 60) / 100
+            scores[a.id] = round(
+                0.32 * preference
+                + 0.39 * near
+                + 0.16 * pressure
+                + 0.06 * hurt
+                + 0.04 * hp
+                + 0.03 * a.confidence,
+                4,
+            )
+            v = delta(me, a, self.scale)
+            rows[a.id] = {
+                "id": a.id,
+                "key": a.key,
+                "map": a.map,
+                "offset": v,
+                "hp": a.hp,
+                "distance": hypot(*v),
+                "preference": preference,
+                "pressure": pressure,
+                "hurt": hurt,
+                "displacement": jump,
+                "previous": self.target == a.id,
+                "score": scores[a.id],
+            }
+        # A missing frame is not evidence of a normal arrival at the other end of the map.
+        self.previous = {
+            key: pair for key, pair in self.previous.items() if 0 <= at - pair[0] < 1.1
+        }
+        self.previous.update({a.key or a.id: (at, a.map) for a in visible if a.map})
+        self.candidates = list(rows.values())
+        visible = [a for a in visible if a.id not in excluded]
+        known = [a for a in visible if a.key]
         candidates = known or (visible if len(visible) == 1 else [])
         best = max(candidates, key=lambda a: scores[a.id], default=None)
         previous = next((a for a in candidates if a.id == self.target), None)
@@ -54,7 +112,7 @@ class Targets:
             if at - self.last_change < 1.3 or scores[previous.id] + 0.14 >= scores[best.id]:
                 best = previous
                 reason = "held"
-        elif self.target and at - self.last_seen < 0.45:
+        elif self.target and self.target not in excluded and at - self.last_seen < 0.45:
             best = None
             reason = "missing_hold"
         if best:
@@ -91,6 +149,8 @@ class Targets:
                 "protect": protect.id if protect else None,
                 "scores": scores,
                 "selection": reason,
+                "follow_excluded": excluded,
+                "follow_candidates": self.candidates,
                 "switches": self.switches,
             },
         )
@@ -204,31 +264,4 @@ class Navigator:
                 )
             self.no_route += 1
             return Steering("unreachable")
-        return Steering("no_location")
-
-    def retreat(self, me, enemies):
-        if not me:
-            return Steering("no_location")
-        actual = [e for e in enemies if e.hp != 0 and delta(me, e, self.scale) is not None]
-        if not actual:
-            return Steering("no_threat_location")
-        nearest = min(actual, key=lambda e: distance(me, e, self.scale))
-        dx, dy = delta(me, nearest, self.scale)
-        norm = max(1, hypot(dx, dy))
-        if not self.nav:
-            return Steering("map_unavailable")
-        if me.map:
-            start = self.nav.cell(me.map)
-            if start is None:
-                return Steering("no_location")
-            for a, b in ((1, 0), (0.7, 0.7), (0.7, -0.7), (0, 1), (0, -1)):
-                # Rotate in the view plane, then convert to minimap coordinates.
-                vx, vy = (-a * dx + b * dy) / norm, (-a * dy - b * dx) / norm
-                sx, sy = vx / self.scale[0], vy / self.scale[1]
-                step = 10 / max(1e-6, hypot(sx, sy))
-                x, y = me.map[0] + sx * step, me.map[1] + sy * step
-                to = self.nav.cell((x, y))
-                if to and start != to and self.nav.finder._line_of_sight(start, to):
-                    return steer((vx, vy), "retreat", path=[me.map, (x, y)], priority=100)
-            return Steering("retreat_blocked")
         return Steering("no_location")

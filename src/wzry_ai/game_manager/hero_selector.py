@@ -15,14 +15,12 @@ try:
     from ..config import (
         HERO_SELECT_PRIORITY,
         HERO_LANE_MAP,
-        DEFAULT_SUPPORT_HERO,
         HERO_SELECT_MAX_RETRY,
     )
 except ImportError:
     from wzry_ai.config import (
         HERO_SELECT_PRIORITY,
         HERO_LANE_MAP,
-        DEFAULT_SUPPORT_HERO,
         HERO_SELECT_MAX_RETRY,
     )
 
@@ -413,7 +411,7 @@ class HeroSelector:
                 )
             else:
                 # 当前英雄技能验证失败，进入分路选择
-                logger.info(f"当前英雄技能验证失败，进入分路选择")
+                logger.info("当前英雄技能验证失败，进入分路选择")
                 return self._enter_lane_select_flow(img_gray)
 
         # 第三步：按优先级检测英雄状态并处理（从当前英雄开始）
@@ -498,7 +496,7 @@ class HeroSelector:
             continue
 
         # 未找到可用英雄，进入分路选择
-        logger.warning(f"主界面未找到可用优先级英雄，进入分路选择")
+        logger.warning("主界面未找到可用优先级英雄，进入分路选择")
         return self._enter_lane_select_flow(img_gray)
 
     def _reset_selection_state(
@@ -597,7 +595,7 @@ class HeroSelector:
 
         # 检查是否还有下一个英雄
         if next_hero is None:
-            logger.warning(f"所有优先级英雄都尝试失败")
+            logger.warning("所有优先级英雄都尝试失败")
             self._reset_selection_state()
             return HeroSelectResult(success=False, message="所有优先级英雄都尝试失败")
 
@@ -735,15 +733,15 @@ class HeroSelector:
             )
 
             if click_success:
-                logger.info(f"✓ 点击执行成功")
+                logger.info("✓ 点击执行成功")
             else:
-                logger.warning(f"点击执行失败")
+                logger.warning("点击执行失败")
                 # 点击失败时清除缓存，下次重新匹配
                 if target_lane in self._lane_button_positions:
                     del self._lane_button_positions[target_lane]
 
             # 点击后等待界面切换
-            logger.info(f"等待分路切换完成...")
+            logger.info("等待分路切换完成...")
             time.sleep(1.0)
 
             # 重新截图检测高亮状态
@@ -767,7 +765,7 @@ class HeroSelector:
                     return self._select_hero_in_lane_select(img_new, None)
                 else:
                     # RGB验证未通过，说明是灰度状态
-                    logger.warning(f"分路可能未切换成功（当前为灰度状态）")
+                    logger.warning("分路可能未切换成功（当前为灰度状态）")
 
             return HeroSelectResult(
                 success=False,
@@ -870,14 +868,14 @@ class HeroSelector:
                             message=f"已在{lane_name}选择英雄: {hero_name}",
                         )
                     else:
-                        logger.warning(f"点击执行失败")
+                        logger.warning("点击执行失败")
                         continue
 
             # state == 'not_found'，尝试下一个英雄
             continue
 
         # 未找到可用英雄
-        logger.warning(f"未找到可用英雄")
+        logger.warning("未找到可用英雄")
         return HeroSelectResult(success=False, message="在当前分路未找到可用优先级英雄")
 
     def _enter_lane_select(self, img_gray) -> bool:
@@ -897,7 +895,7 @@ class HeroSelector:
         result = self.template_matcher.detect("arrow_right", img_gray)
 
         if not result.found:
-            logger.warning(f"未找到分路选择入口 (arrow_right)")
+            logger.warning("未找到分路选择入口 (arrow_right)")
             return False
 
         # 计算点击位置（中心点）
@@ -906,7 +904,7 @@ class HeroSelector:
         click_x = x + w // 2
         click_y = y + h // 2
 
-        logger.info(f"点击进入分路选择")
+        logger.info("点击进入分路选择")
 
         try:
             # 执行点击
@@ -944,16 +942,6 @@ class HeroSelector:
             "all_lane": "全部分路",
         }
 
-        # 分路预期坐标（用于参考）
-        lane_expected_positions = {
-            "all_lane": (60, 20),
-            "lane_top": (295, 20),
-            "lane_jungle": (532, 20),
-            "lane_mid": (769, 20),
-            "lane_adc": (1006, 20),
-            "lane_support": (1242, 20),
-        }
-
         # 所有分路模板列表
         all_lane_templates = lane_keys + ["all_lane"]
 
@@ -961,7 +949,7 @@ class HeroSelector:
         detected_lanes = {}  # 所有检测到的分路
         highlight_lanes = {}  # 高亮状态的分路
 
-        logger.debug(f"开始检测分路模板（单模板+RGB亮度检测）...")
+        logger.debug("开始检测分路模板（单模板+RGB亮度检测）...")
         for template_name in all_lane_templates:
             # 降低阈值以适应分路模板检测
             result = self.template_matcher.detect(
@@ -1029,69 +1017,6 @@ class HeroSelector:
 
         return False, None
 
-    def _select_lane(self, lane_type: str, img_gray) -> bool:
-        """
-        选择分路
-
-        Args:
-            lane_type: 分路类型（如 'lane_support'）
-            img_gray: 灰度图像
-
-        Returns:
-            bool: 是否成功
-        """
-        # 先检查分路是否已选中（亮态模板 + RGB亮度验证）
-        selected_template = f"{lane_type}_selected"
-
-        selected_result = self.template_matcher.detect(selected_template, img_gray)
-
-        # RGB亮度验证：亮态模板匹配后，template_matcher会自动进行亮度验证
-        # 如果亮度验证通过（得分 >= 0.5），则置信度保持不变
-        # 如果亮度验证不通过（得分 < 0.5），则置信度会被降低
-        # 这里我们只需要检查亮态模板是否找到且置信度足够高
-        if selected_result.found and selected_result.confidence >= 0.5:
-            lane_name_map = {
-                "lane_top": "对抗路",
-                "lane_jungle": "打野",
-                "lane_mid": "中路",
-                "lane_adc": "发育路",
-                "lane_support": "游走",
-            }
-            lane_name = lane_name_map.get(lane_type, lane_type)
-            logger.info(f"分路已选中: {lane_name}")
-            return True
-
-        # 未选中，点击选择
-        result = self.template_matcher.detect(lane_type, img_gray)
-
-        if not result.found:
-            logger.warning(f"未找到分路: {lane_type}")
-            return False
-
-        # 计算点击位置
-        x, y = result.location
-        w, h = result.size
-        click_x = x + w // 2
-        click_y = y + h // 2
-
-        lane_name_map = {
-            "lane_top": "对抗路",
-            "lane_jungle": "打野",
-            "lane_mid": "中路",
-            "lane_adc": "发育路",
-            "lane_support": "游走",
-        }
-        lane_name = lane_name_map.get(lane_type, lane_type)
-
-        logger.info(f"点击选择分路: {lane_name} (位置: {click_x}, {click_y})")
-
-        try:
-            self.click_executor.click(click_x, click_y)
-            return True
-        except (AttributeError, OSError, RuntimeError) as e:
-            logger.error(f"点击失败: {e}", exc_info=True)
-            return False
-
     def _verify_hero_by_skill(
         self, hero_key: str, img_gray, verbose: bool = True
     ) -> bool:
@@ -1131,7 +1056,7 @@ class HeroSelector:
                 # 注册技能模板
                 self.template_matcher.register_template(skill_template, skill_path)
                 if verbose:
-                    logger.debug(f"技能验证-模板注册成功")
+                    logger.debug("技能验证-模板注册成功")
             else:
                 if verbose:
                     logger.debug(f"技能验证-模板文件不存在: {skill_path}")
@@ -1445,7 +1370,7 @@ class HeroSelector:
         3. 在英雄网格区域模板匹配选择英雄
         4. 点击锁定按钮
         """
-        logger.info(f"排位赛选英雄界面，开始选择英雄")
+        logger.info("排位赛选英雄界面，开始选择英雄")
 
         # 分路模板映射
         lane_templates = {
@@ -1479,7 +1404,7 @@ class HeroSelector:
 
         # 如果未识别到分路，默认使用游走
         if not current_lane:
-            logger.warning(f"未能识别分路，默认使用游走")
+            logger.warning("未能识别分路，默认使用游走")
             current_lane = "lane_support"
 
         # 第二步：根据分路筛选优先级英雄
@@ -1494,7 +1419,7 @@ class HeroSelector:
 
         # 如果当前分路无配置英雄，使用默认优先级
         if not lane_heroes:
-            logger.warning(f"当前分路无配置英雄，使用默认优先级")
+            logger.warning("当前分路无配置英雄，使用默认优先级")
             lane_heroes = HERO_SELECT_PRIORITY
 
         logger.info(f"当前分路优先级英雄: {lane_heroes}")
@@ -1627,7 +1552,7 @@ class HeroSelector:
                             frame_height=frame_h,
                         )
                     else:
-                        logger.info(f"未找到锁定按钮，等待系统自动锁定")
+                        logger.info("未找到锁定按钮，等待系统自动锁定")
 
                     return HeroSelectResult(
                         success=True,
@@ -1635,11 +1560,11 @@ class HeroSelector:
                         message=f"已选择并锁定: {hero_name}",
                     )
                 else:
-                    logger.warning(f"点击选择英雄失败")
+                    logger.warning("点击选择英雄失败")
                     continue
 
         # 未找到可用英雄
-        logger.warning(f"未找到可用英雄")
+        logger.warning("未找到可用英雄")
         return HeroSelectResult(
             success=False, message="在英雄网格中未找到可用优先级英雄"
         )

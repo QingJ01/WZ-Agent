@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from wzry_ai.config.hero_profiles import DEFAULT_HEROES
+
 import json
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -27,7 +29,9 @@ class Console(ReviewPanels, ReplayPanel):
         self.calibrated = self.var()
         self.map_dir = self.var()
         self.map_id = self.var()
-        self.heroes = self.var("yao,caiwenji,mingshiyin")
+        self.arena = self.var()
+        self.follow_model = self.var()
+        self.heroes = self.var(DEFAULT_HEROES)
         self.practice = self.flag()
         self.events = self.flag()
         self.icons = self.flag(True)
@@ -284,6 +288,8 @@ class Console(ReviewPanels, ReplayPanel):
             heroes=self.heroes.get(),
             map_dir=self.map_dir.get().strip(),
             map_id=self.map_id.get().strip(),
+            arena=self.arena.get().strip(),
+            follow_model=self.follow_model.get().strip(),
             buy_template=self.buy.get().strip(),
             policy_registry=self.registry.get().strip() if self.use_registry.get() else "",
             policy_actions=self.actions.get().strip() if self.use_registry.get() else "",
@@ -319,6 +325,7 @@ class Console(ReviewPanels, ReplayPanel):
             ("joystick", "摇杆 横纵半径", "288,885,108"),
             ("buttons", "按键覆盖", ""),
             ("state_roi", "状态图区 左上宽高", ""),
+            ("aim_radius", "施法拖动半径（0 关闭）", "0"),
             ("tether_dy", "连线垂直偏移", "104"),
         ]:
             self.fields[key] = self.var(default)
@@ -415,6 +422,8 @@ class Console(ReviewPanels, ReplayPanel):
         layout = self.path(self.calibrated, True)
         nav = self.path(self.map_dir, True)
         mid = self.map_id.get()
+        arena = self.path(self.arena, True)
+        follow_model = self.path(self.follow_model, True)
 
         def show(data):
             self.show(self.check_text, data)
@@ -428,7 +437,15 @@ class Console(ReviewPanels, ReplayPanel):
 
         self.submit(
             "检查本地资源",
-            lambda: op.preflight(events=events, layout=layout, paths=paths, map_dir=nav, map_id=mid),
+            lambda: op.preflight(
+                events=events,
+                layout=layout,
+                paths=paths,
+                map_dir=nav,
+                map_id=mid,
+                arena=arena,
+                follow_model=follow_model,
+            ),
             show,
         )
 
@@ -503,9 +520,16 @@ class Console(ReviewPanels, ReplayPanel):
                 mode = {"observe": "观察", "demo": "采集示范", "execute": "执行"}.get(
                     data.get("mode"), "观察"
                 )
+                control = data.get("control", {})
+                if control.get("suspended"):
+                    mode = f"已松手，恢复确认 {control['confirmations']}/3"
+                    reason = control["cause"]
                 if data["revoked"]:
                     mode = "控制已撤销"
                     reason = reason or "revoked"
+                shadow = data.get("follow_shadow") or {}
+                if shadow.get("candidate"):
+                    mode += f" · 跟随对照 {shadow['candidate']}（规则 {shadow['rule']}）"
                 self.live_state.set(
                     f"{mode} · 局 {data.get('episode', 0)} · 帧 {data['frame']} · "
                     f"{data.get('age_ms', '?')} ms · 跳帧 {data.get('skipped', 0)} · "

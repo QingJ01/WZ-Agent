@@ -47,6 +47,7 @@ class ReplayPanel:
             ("完整重算并保存", self.render),
             ("取消重算", self.cancel_replay.set),
             ("比较轨迹", self.diff),
+            ("逐局指标", self.match_stats),
             ("将输出设为输入", self.use_output),
         )
         from wzry_ai.replay.trace import MARKERS
@@ -114,6 +115,8 @@ class ReplayPanel:
         layout = Layout.load(name) if name else None
         nav = self.path(self.map_dir, True)
         mid = self.map_id.get()
+        arena = self.path(self.arena, True)
+        follow_model = self.path(self.follow_model, True)
         policy = self.path(self.replay_candidate, True)
         events = self.events.get()
         icons = self.icons.get()
@@ -125,6 +128,8 @@ class ReplayPanel:
             layout,
             nav,
             mid,
+            arena,
+            follow_model,
             policy,
             events,
             icons,
@@ -135,7 +140,12 @@ class ReplayPanel:
         def options():
             result = {
                 "engine": op.replay_options(
-                    source, layout=layout, map_dir=nav, map_id=mid, candidate=policy
+                    source,
+                    layout=layout,
+                    map_dir=nav,
+                    map_id=mid,
+                    candidate=policy,
+                    follow_model=follow_model,
                 ),
                 "layout": layout,
             }
@@ -143,7 +153,12 @@ class ReplayPanel:
                 from .game_loop import make_vision
 
                 result["vision"] = make_vision(
-                    events=events, icons=icons, paths=paths, buy_template=buy or ""
+                    events=events,
+                    icons=icons,
+                    paths=paths,
+                    buy_template=buy or "",
+                    arena=arena or "",
+                    nav=result["engine"].nav,
                 )
             return result
 
@@ -223,6 +238,17 @@ class ReplayPanel:
             )
 
         self.submit("播放", advance, display)
+
+    def match_stats(self):
+        from wzry_ai.replay.match_report import match_report
+
+        self.pause()
+        source = self.path(self.replay_source)
+        if source.suffix.lower() != ".jsonl":
+            raise ValueError("请先重算并选择输出的观测轨迹")
+        self.submit(
+            "逐局指标", lambda: match_report(source), lambda data: self.show(self.frame_info, data)
+        )
 
     def render(self):
         from wzry_ai.replay.player import run_replay

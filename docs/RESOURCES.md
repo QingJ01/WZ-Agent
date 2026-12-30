@@ -30,3 +30,49 @@ python scripts/wz.py check --offline --map-dir logs/map-text
 - `--anchors` 为 360×380 小地图上的左上、右下端点。`--rotation` 设定网格方向，`--radius` 和 `--clearance` 按网格单位计。不同分辨率要独立标定。上面的默认矩形只用于复现固定用例。
 - 新版本包括二值、膨胀、净空、骨架、图和 `manifest.json`。加载会复核各层摘要、派生关系与版本。`--map-id` 可指定预期 ID，`--map-dir` 选择整套目录。不要将旧版单层文件拷入内置图。
 - 路线输入是点对列表。默认按网格读取，`--plane minimap` 用于跨图对照。无效端点、不可达、路段碰撞和补充搜索分别核查。具体地图的锚点、角色半径及画面与地图的配准仍需在真实片段验证。
+
+
+## 战场标定
+
+`arena-build` 只认两张已经登记摘要的参考底图。它给出可检查的初稿。底图中图标的位置、半径和战场上的实际攻击范围需要分别校验。命令仅读取本机图像，生成的裁片和名单不随仓库发布。
+
+```sh
+python scripts/wz.py arena-build logs/source/数据集生成文项目.zip --playfield 10,10,324,307 --tower-radius 24 -o logs/field
+python scripts/wz.py check --offline --arena logs/field/arena.json
+python scripts/wz.py replay logs/local.mp4 --layout logs/layout.json --arena logs/field/arena.json --events -o logs/field-run.jsonl
+```
+
+`--playfield` 是 360×380 小地图内的左、上、右、下，含末端像素。省略时用地图锚点边界。参考图要求未旋转，两个跨度均至少 260。上面的边界和 24 像素塔半径仅用于复现离线试验。其他底图须另行标定。`review.json` 标出参考图匹配数、塔和基地周围无可走点的区域、探测起点和通向己方的路线。`reachable` 只计逐段通过网格和敌塔检查的路线。校准时核对实际小地图的底图边界、阵营、图标大小、塔半径和四角坐标，换地图后重新生成。
+
+### 标定文件的字段
+
+`arena.json` 的 `version` 为 1，`map` 必须等于 `check --offline` 报告的地图版本。模板是相对于 JSON 目录的 PNG 或 JPEG，拒绝外部路径。可单独配置以下部分。
+
+| 字段 | 结构与含义 |
+|---|---|
+| `sites` | 数组。`kind` 可为 tower、base、camp、tyrant、overlord、bush。`team` 为 ally、enemy 或 neutral。`x/y` 为小地图整数坐标。塔必须有非中立阵营和 `radius`（2–80）。`visible` 为出现时的图标，塔还可配独立的 `gone` 图标。缺少摧毁证据时保留风险。无图标的基地或草丛用已标定位置 |
+| `markers` | 数组，每项含 `kind`（minion 或 recall）、`team`（ally 或 enemy）与 `template`。在小地图搜索移动兵线或回城标记 |
+| `hud` | 可选 `tower_self`、`shield_intact`、`recall_casting`、`recall_finished`、`recall_cancelled`，各含 `roi`（左、上、宽、高，1920×1080）和 `template`。塔击需与 150 毫秒内、置信度至少 0.95 的塔攻击事件共同出现。盾状态需独立核对。缺省不推断归属或护盾 |
+| `portraits` | 含 `library` 和 `roster` 或 `slots`，可设置 `mode`。见下节 |
+
+`arena-build` 生成 2 个基地、18 座塔、16 处营地和 2 处大型资源。移动兵线、回城、草丛、摧毁、塔归属和护盾需要单独提供可靠标定。没有这些模板时相关信号保持未知。模板变更会更新感知指纹。事件反应仍需显式启用。
+
+回城读条可以用 `hud.recall_casting` 匹配画面上单独的进度条，已有的 `WZRY_RECALL_TEMPLATE` 继续匹配按钮附近的读条。完成或取消必须使用各自可区分的结果图案。以最近读条为起点，10 秒内同一英雄、画面代次和布局连续两次识别到同一结果，间隔大于 0 且不超过 0.5 秒，才会输出 `finished` 或 `cancelled`。读条仍在时优先保持保护，结果互相冲突、证据过期或缺失时不确认。没有专属结果图案的界面应留空，不能用通用按钮代替。
+
+### 按本局阵容补检头像
+
+构建时同时提供已审核头像包和 `--roster logs/lineup.json`，也可改用 `--slots logs/slots.json`。固定阵容仅适用于这十个位置确实已知的场次。下面是名单文件示例，英雄键沿用当前词表。
+
+```json
+{"self":["yao"],"ally":["houyi","liubei","zhouyv","aoyin"],"enemy":["daji","lubanqihao","libai","mingshiyin","caiwenji"]}
+```
+
+加载页文件含 10 个对象，按顺序列出 `team` 和 `roi`。例如单个槽为 `{"team":"ally","roi":[120,40,48,48]}`。自己 1 个、队友 4 个、敌人 5 个，每块边长 12–300。在加载界面要连续两次得到一致名单。识别冲突或遮挡时不强行分配。
+
+`library` 用英文小写键映射 1–4 张本地头像模板。允许新键补充其他英雄的识别，不改变 387 类权重、三位可操作英雄或技能权限。默认 `supplement` 保留已有结果，不补自身，只补空位且不重复同队同名。`roster` 只用色环和阵容匹配，适合离线对照。未能认定自己时禁止局内动作。
+
+```sh
+python scripts/wz.py portrait-benchmark logs/source/数据集生成文项目.zip logs/source/头像生成.zip logs/source/英雄头像2026.2.2.zip --games 60 --seed 71671 -o logs/portrait-comparison.json
+```
+
+同一组合成画面上比较 387 类模型、本局头像匹配、两者补检。`--no-baseline` 只测头像匹配。验证与留出按英雄键分开，包括拥挤、边缘、遮挡、其他文件变体、名单外头像与空图。常规画面复用了模板，额外框和误认应与召回一起看。详见[结果和限制](upgrade/P0-P2.md)。

@@ -80,7 +80,9 @@ def score_matrix(cm, mean_confidence=None):
 
 def ranking_locked(proposals):
     """Used both when replaying the actual arbiter and when scoring its recorded proposals."""
-    return any(p.action in PROTECTED | {"recall"} or p.priority >= 90 for p in proposals)
+    return any(
+        p.aim or p.action in PROTECTED | {"recall", "detach"} or p.priority >= 90 for p in proposals
+    )
 
 
 def rank_reason(rule, guess, confidence, threshold, legal):

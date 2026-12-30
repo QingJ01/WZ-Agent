@@ -69,11 +69,12 @@ def engine_for(source, layout=None, **overrides):
     if Path(source).suffix.lower() == ".jsonl":
         header = next(read_trace(source))
         resources = header.get("resources", {})
-        allowed = {"scale", "levels", "practice", "concurrent", "heroes", "react_to_events"}
+        allowed = {"scale", "levels", "practice", "concurrent", "heroes", "react_to_events", "aim"}
         options = {k: v for k, v in resources.get("config", {}).items() if k in allowed}
         if "map" in resources and not resources["map"]:
             options["nav"] = None
     elif layout:
+        options["aim"] = layout.aim_radius > 0
         options["scale"] = (1920 / layout.view[0], 1080 / layout.view[1])
     options.update(overrides)
     return Engine(**options)
@@ -112,7 +113,17 @@ def replay(
             if episode is None:
                 episode = row["decision"]["episode"]
             engine.feedback(obs, recorded, recorded=sent, recorded_episode=episode)
-            yield Preview(Step(obs, decision, recorded, tuple(row.get("inputs", ())), sent, episode))
+            yield Preview(
+                Step(
+                    obs,
+                    decision,
+                    recorded,
+                    tuple(row.get("inputs", ())),
+                    sent,
+                    episode,
+                    row.get("telemetry"),
+                )
+            )
         return
 
     if vision is None:
@@ -162,6 +173,14 @@ def run_replay(
         if "layout" in original:
             resources["layout"] = original["layout"]
         resources["origin_session"] = original.get("origin_session", header["session"])
+        resources["recorded_mode"] = (
+            original.get("recorded_mode", header["mode"])
+            if header["mode"] == "replay"
+            else header["mode"]
+        )
+        for key in ("frame_source", "clock_basis"):
+            if key in original:
+                resources[key] = original[key]
     else:
         if vision is None:
             from wzry_ai.detection.vision import Vision
@@ -229,6 +248,21 @@ def overlay(frame: Preview):
         cv2.putText(display, text, point, cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2, cv2.LINE_AA)
 
     colors = {"self": (105, 244, 130), "ally": (255, 183, 92), "enemy": (82, 90, 255)}
+    for cue in obs.cues:
+        if cue.state == "gone":
+            continue
+        cx, cy = map(round, cal.map_to_screen(cue.point))
+        color = colors.get(cue.team, (90, 210, 225))
+        if cue.state == "unknown":
+            color = (140, 140, 190)
+        if cue.radius:
+            axes = (max(1, round(cue.radius * w / 360)), max(1, round(cue.radius * h / 380)))
+            cv2.ellipse(display, (cx, cy), axes, 0, 0, 360, color, 1)
+        cv2.circle(display, (cx, cy), 3, color, -1)
+        if cue.kind != "minion":
+            caption(
+                (cx + 4, cy + 5), cue.kind + ("?" if cue.state == "unknown" else ""), color, 0.36
+            )
     for obj in obs.minimap:
         x, y = map(round, cal.map_to_screen(obj.point))
         color = colors[obj.team]

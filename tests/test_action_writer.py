@@ -145,10 +145,15 @@ def test_scrcpy_device_rotation_and_touch_release(monkeypatch):
     transport = SessionTransport("usb", layout, "scrcpy", client=client)
     log, w = writer(transport=transport)
     assert [r.outcome for r in w.apply(*make(skill, move))] == ["sent", "sent"]
+    assert [a[2] for a in calls] == [0, 2, 0]
+    # The scheduled button UP keeps the independent motion pointer held.
+    w.tick(transport.button_due)
+    assert [a[2] for a in calls] == [0, 2, 0, 1]
     w.stop()
-    assert [a[2] for a in calls] == [0, 1, 0, 2, 1]
-    assert calls[2][3] == calls[-1][3] != calls[0][3]
-    assert calls[0][:2] == tuple(map(round, layout.to_video(layout.taps["q"])))
+    assert [a[2] for a in calls] == [0, 2, 0, 1, 1]
+    assert calls[0][3] == calls[1][3] == calls[-1][3] != calls[2][3]
+    assert calls[2][3] == calls[3][3]
+    assert calls[2][:2] == tuple(map(round, layout.to_video(layout.taps["q"])))
     assert max(c[0] for c in calls) < 1280
 
 

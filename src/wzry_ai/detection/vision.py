@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from hashlib import sha256
 import logging
 from math import dist
@@ -12,7 +13,7 @@ import cv2
 import numpy as np
 
 from wzry_ai.config.base import YOLO_IOU
-from wzry_ai.config.heroes.mapping import get_hero_chinese
+from wzry_ai.config.hero_profiles import PROFILES
 from wzry_ai.config.heroes.state_configs import HERO_STATE_CONFIGS
 from wzry_ai.config.keys import ACTION_KEYS
 from wzry_ai.config.model_manifest import MODELS, load_detector, read_labels, verify_model
@@ -23,11 +24,7 @@ from wzry_ai.runtime.frame_hub import Frame
 from wzry_ai.runtime.layout import Layout
 
 logger = logging.getLogger(__name__)
-CONDITIONS = {
-    "yao": ("form", {"未附身": "normal", "附身": "attached", "鹿灵": "deer"}),
-    "caiwenji": ("r", {"可用": "ready", "冷却中": "cooldown", "释放中": "casting"}),
-    "mingshiyin": ("link", {"未链接": "none", "链接队友": "ally", "链接敌人": "enemy"}),
-}
+CONDITIONS = {key: p.condition for key, p in PROFILES.items()}
 SKILL_SIGNALS = {
     "q": "cast_q",
     "e": "cast_e",
@@ -122,7 +119,7 @@ def read_icons(frame, layout, key):
     if key not in CONDITIONS:
         return signals
     field, labels = CONDITIONS[key]
-    cfg = next(iter(HERO_STATE_CONFIGS[get_hero_chinese(key)]["states"].values()))
+    cfg = next(iter(HERO_STATE_CONFIGS[PROFILES[key].display]["states"].values()))
     x, y, w, h = layout.state_roi or cfg["region"]
     if not layout.state_roi and any(k == ACTION_KEYS["cast_r"] for k, _, _ in layout.buttons):
         u, v = layout.taps[ACTION_KEYS["cast_r"]]
@@ -196,6 +193,43 @@ def _extract(role, model, image, labels):
             yield Event(MODEL3_CLASSES[idx], conf, box=box)
 
 
+class _RecallEvidence:
+    """Never infer arrival from a disappearing cast bar or an elapsed timer."""
+
+    def __init__(self):
+        self.cast = None
+        self.pending = None
+
+    def update(self, frame, context, signals, hits):
+        previous, self.pending = self.pending, None
+        if not context:
+            self.cast = None
+            return
+        if "recall_casting" in hits or signals.get("recall") == "casting":
+            self.cast = (context, frame.at)
+            signals["recall"] = "casting"
+            return
+        if self.cast and (self.cast[0] != context or not 0 < frame.at - self.cast[1] <= 10):
+            self.cast = None
+        results = hits & {"recall_finished", "recall_cancelled"}
+        if not results:
+            return
+        signals["recall"] = "unknown"
+        if not self.cast or len(results) != 1:
+            return
+        outcome = next(iter(results)).removeprefix("recall_")
+        if (
+            previous
+            and previous[0] == outcome
+            and frame.number > previous[1]
+            and 0 < frame.at - previous[2] <= 0.5
+        ):
+            signals["recall"] = outcome
+            self.cast = None
+        else:
+            self.pending = (outcome, frame.number, frame.at)
+
+
 class Vision:
     def __init__(
         self,
@@ -209,6 +243,7 @@ class Vision:
         icon_reader=read_icons,
         paths=None,
         button_templates=None,
+        arena=None,
     ):
         if not 0 < event_hz <= 30 or not 0 < ui_hz <= 30:
             raise ValueError("检测频率应大于 0 且不超过 30 Hz")
@@ -217,6 +252,8 @@ class Vision:
         self.paths = paths or {}
         self.events = events
         self.sampler = None
+        self.arena = arena
+        self.recall_evidence = _RecallEvidence()
         self.icons = icons
         self.icon_reader = icon_reader
         self.button_templates = button_templates or {}
@@ -240,6 +277,8 @@ class Vision:
             "ui_hz": ui_hz,
             "thresholds": {k: m.threshold for k, m in MODELS.items() if k != "events" or events},
         }
+        if self.arena:
+            self.resources["arena"] = self.arena.summary()
         self.resources["hud_templates"] = {
             name: sha256(str(img.shape).encode() + img.tobytes()).hexdigest()
             for name, img in self.button_templates.items()
@@ -281,6 +320,9 @@ class Vision:
             self.last = {}
             self.failures = Counter()
             self.reader.previous = "unknown"
+            self.last_full = -1.0
+            if self.arena and self.arena.portraits:
+                self.arena.portraits.reset()
         if not layout.landscape:
             raise ValueError("请先校准画面方向")
         image = layout.normalize(frame.image)
@@ -314,10 +356,32 @@ class Vision:
             finally:
                 timing[role] = round((perf_counter() - start) * 1000, 3)
 
-        ui = measure("ui", lambda: self.reader.observe(image), Interface())
+        def read_ui():
+            # Keep blocker and settlement scans at the configured safety cadence.
+            # Full lobby, matchmaking and selection scans are unnecessary in combat.
+            if (
+                isinstance(self.reader, InterfaceReader)
+                and self.reader.previous == "in_game"
+                and frame.at - self.last_full < 1.0
+            ):
+                return self.reader.observe(image, battle_only=True)
+            self.last_full = frame.at
+            return self.reader.observe(image)
+
+        ui = measure("ui", read_ui, Interface())
         if status["ui"] != "skipped":
             self.last_ui = ui
-        mini = measure("minimap", lambda: self._detect("minimap", layout.crop_minimap(image)), ())
+        minimap = layout.crop_minimap(image)
+
+        def read_map():
+            baseline = self._detect("minimap", minimap)
+            if self.arena and self.arena.portraits:
+                return self.arena.portraits.observe(
+                    minimap, image, self.last_ui if status["ui"] == "skipped" else ui, baseline
+                )
+            return baseline
+
+        mini = measure("minimap", read_map, ())
         bars = measure("health", lambda: self._detect("health", image), ())
         selves = [d for d in mini if d.team == "self"]
         key = selves[0].key if len(selves) == 1 else ""
@@ -337,7 +401,7 @@ class Vision:
             ui = Interface(blocked=self.last_ui.blocked)
 
         def hud():
-            signals = self.icon_reader(image, layout, key)
+            signals = dict(self.icon_reader(image, layout, key))
             if key == "mingshiyin" and signals.get("link") == "ally":
                 recipient = tether_target(image, bars, dy=layout.tether_dy)
                 if recipient:
@@ -391,6 +455,35 @@ class Vision:
                 timing["events"] = sample.duration_ms
                 if status["events"] == "ok":
                     events = sample.events
+        cues = ()
+        if self.arena:
+            cues, hits = measure(
+                "arena",
+                lambda: self.arena.observe(minimap, image),
+                ((), set()),
+                ui.state == "in_game",
+            )
+            if "tower_self" in hits and status["events"] == "ok" and age.get("events", 0) <= 150:
+                events = tuple(
+                    replace(e, owner="self")
+                    if e.name == "tower_attack" and e.confidence >= 0.95 and e.owner == "unknown"
+                    else e
+                    for e in events
+                )
+            if "shield_intact" in hits and key == "yao" and signals.get("form") == "attached":
+                signals["shield"] = "intact"
+            context = None
+            if (
+                key
+                and selves[0].confidence >= 0.9
+                and not ui.blocked
+                and ui.confidence >= 0.8
+                and all(
+                    status[role] == "ok" for role in ("arena", "icons", "minimap", "health", "ui")
+                )
+            ):
+                context = (frame.generation, layout.fingerprint, key)
+            self.recall_evidence.update(frame, context, signals, hits)
         return Observation(
             frame.number,
             frame.at,
@@ -404,4 +497,6 @@ class Vision:
             status,
             age,
             timing,
+            cues,
+            self.arena.map if self.arena else "",
         )

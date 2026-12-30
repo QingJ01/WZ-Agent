@@ -33,17 +33,10 @@ V5_MODE = "ai"  # 5V5具体模式：'ai'表示人机模式, 'match'表示匹配�
 AI_BATTLE_MODE = "quick"  # 人机对战模式：'quick'表示快速模式
 AI_DIFFICULTY = "bronze"  # 人机难度：'bronze'表示青铜难度
 
-# ========== 辅助英雄配置 ==========
-# DEFAULT_SUPPORT_HERO定义默认使用的辅助英雄
-DEFAULT_SUPPORT_HERO = "瑶"  # 默认选择瑶作为辅助英雄
+from wzry_ai.config.hero_profiles import HERO_KEYS, PROFILES
 
-# ========== 选英雄优先级配置 ==========
-# HERO_SELECT_PRIORITY列表定义了选英雄时的优先级顺序
-HERO_SELECT_PRIORITY = [
-    "yao",  # 第一优先级：瑶
-    "caiwenji",  # 第二优先级：蔡文姬
-    "mingshiyin",  # 第三优先级：明世隐
-]
+DEFAULT_SUPPORT_HERO = PROFILES[HERO_KEYS[0]].display
+HERO_SELECT_PRIORITY = list(HERO_KEYS)
 HERO_SELECT_MAX_RETRY = 2  # 选英雄最大重试次数
 
 # ========== scrcpy 配置 ==========

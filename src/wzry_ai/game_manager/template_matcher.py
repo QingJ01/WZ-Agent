@@ -14,7 +14,6 @@
 import os  # 操作系统模块，用于文件路径检查
 import cv2  # OpenCV库，用于图像处理和模板匹配
 import numpy as np  # NumPy库，用于数值计算
-import time  # 时间模块，用于性能统计
 from typing import Any, Tuple, List, Optional, Dict  # 类型提示
 from dataclasses import dataclass  # 数据类装饰器
 
@@ -330,7 +329,7 @@ class TemplateMatcher:
         }
 
         # 记录开始加载模板
-        logger.info(f"开始加载模板...")
+        logger.info("开始加载模板...")
         loaded_count = 0  # 初始化成功加载计数器
 
         # 遍历模板文件映射，逐个加载
@@ -398,29 +397,6 @@ class TemplateMatcher:
             logger.error(f"注册模板失败 {name}: {e}", exc_info=True)
         # 注册失败返回False
         return False
-
-    def _cache_scaled_template(self, name: str, template: np.ndarray):
-        """预缩放模板并缓存，加载时调用一次"""
-        self._scaled_templates[name] = cv2.resize(
-            template,
-            (
-                int(template.shape[1] * self.match_scale),
-                int(template.shape[0] * self.match_scale),
-            ),
-        )
-
-    def _get_scaled_img(self, img_gray: np.ndarray) -> np.ndarray:
-        """帧级缩放缓存：同一img对象只缩放一次"""
-        img_id = id(img_gray)
-        cached_id, cached_img = self._img_scale_cache
-        if cached_id == img_id:
-            return cached_img
-        h, w = img_gray.shape[:2]
-        scaled = cv2.resize(
-            img_gray, (int(w * self.match_scale), int(h * self.match_scale))
-        )
-        self._img_scale_cache = (img_id, scaled)
-        return scaled
 
     def set_last_frame(self, frame: np.ndarray):
         """
@@ -1189,68 +1165,3 @@ class TemplateMatcher:
         template = self.templates[template_name]
         # 模板是灰度图像，直接计算平均亮度
         return float(np.mean(template))
-
-    def _check_highlight_by_brightness(
-        self,
-        frame: np.ndarray,
-        roi_box: Tuple[int, int, int, int],
-        is_highlight_template: bool = True,
-    ) -> float:
-        """
-        通过亮度检测按钮是高亮（选中）还是灰度（未选中）
-
-        参数说明：
-        - frame: BGR格式的原始彩色图像
-        - roi_box: 按钮区域坐标 (x, y, w, h)
-        - is_highlight_template: True表示期望匹配高亮模板，False表示期望匹配灰度模板
-
-        返回值说明：
-        - 返回亮度匹配得分，范围0.0-1.0，越高越符合模板类型
-
-        功能说明：
-        基于亮度阈值100区分高亮和灰度状态
-        - 人机难度按钮: 高亮 114-123, 灰度 90-106
-        - 人机模式按钮: 高亮 106-107, 灰度 72-74
-        """
-        # 解包区域坐标
-        x, y, w, h = roi_box
-        # 确保坐标在图像范围内
-        fh, fw = frame.shape[:2]
-        x = max(0, min(x, fw - 1))
-        y = max(0, min(y, fh - 1))
-        w = min(w, fw - x)
-        h = min(h, fh - y)
-
-        # 如果区域太小，返回默认中等得分
-        if w < 10 or h < 10:
-            return 0.5
-
-        # 提取ROI区域
-        roi = frame[y : y + h, x : x + w]
-
-        # 转换为灰度图并计算平均亮度
-        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        brightness = np.mean(gray)
-
-        # 使用阈值100区分高亮/灰度
-        threshold = 100
-
-        # 根据模板类型计算匹配得分
-        if is_highlight_template:
-            # 高亮模板：期望匹配高亮度区域
-            if brightness >= threshold:
-                # 亮度 >= 阈值，高分匹配
-                score = min(1.0, 0.5 + (brightness - threshold) / 30)
-            else:
-                # 亮度 < 阈值，不匹配（实际是灰度）
-                score = brightness / threshold * 0.5  # 最大 0.5
-        else:
-            # 灰度模板：期望匹配低亮度区域
-            if brightness < threshold:
-                # 亮度 < 阈值，高分匹配
-                score = min(1.0, 0.5 + (threshold - brightness) / 30)
-            else:
-                # 亮度 >= 阈值，不匹配（实际是高亮）
-                score = max(0.0, (threshold - brightness) / 50)
-
-        return float(score)

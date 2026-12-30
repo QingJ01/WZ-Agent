@@ -10,36 +10,9 @@ from wzry_ai.utils.logging_utils import get_logger
 
 logger = get_logger(__name__)
 
-# 英雄注册表：中文名 -> 模块/类/属性信息
-HERO_REGISTRY = {
-    "瑶": {
-        "skill_module": "wzry_ai.skills.yao_skill_logic_v2",
-        "skill_class": "YaoSkillLogic",
-        "policy": "YaoPolicy",
-        "key": "yao",
-        "decision_module": "wzry_ai.battle.yao_decision",
-        "decision_class": "YaoDecisionMaker",
-        "has_attach": True,
-    },
-    "蔡文姬": {
-        "skill_module": "wzry_ai.skills.caiwenji_skill_logic_v2",
-        "skill_class": "CaiwenjiSkillLogic",
-        "policy": "CaiPolicy",
-        "key": "caiwenji",
-        "decision_module": "wzry_ai.battle.generic_support_decision",
-        "decision_class": "GenericSupportDecisionMaker",
-        "has_attach": False,
-    },
-    "明世隐": {
-        "skill_module": "wzry_ai.skills.mingshiyin_skill_logic_v2",
-        "skill_class": "MingshiyinSkillLogic",
-        "policy": "MingPolicy",
-        "key": "mingshiyin",
-        "decision_module": "wzry_ai.battle.generic_support_decision",
-        "decision_class": "GenericSupportDecisionMaker",
-        "has_attach": False,
-    },
-}
+from wzry_ai.config.hero_profiles import PROFILES
+
+HERO_REGISTRY = {profile.display: profile.registry() for profile in PROFILES.values()}
 
 # 支持的英雄列表
 SUPPORTED_HEROES = list(HERO_REGISTRY.keys())

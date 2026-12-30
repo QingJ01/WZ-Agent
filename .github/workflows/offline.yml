@@ -32,6 +32,11 @@ jobs:
       - run: python scripts/wz.py example --trace-only -o logs/ci
       - run: python scripts/wz.py replay logs/ci/practice.jsonl --require-match -o logs/ci/replay.jsonl
       - run: python scripts/wz.py compare logs/ci/practice.jsonl logs/ci/replay.jsonl --strict
+      - run: python scripts/wz.py match-report logs/ci/practice.jsonl -o logs/ci/matches.json
+      - run: python scripts/wz.py follow-example --games 5 -o logs/ci/follow-data
+      - run: python scripts/wz.py follow-train logs/ci/follow-data --epochs 5 -o logs/ci/follow
+      - run: python scripts/wz.py check --offline --follow-model logs/ci/follow/model.json
+      - run: python scripts/wz.py follow-evaluate logs/ci/follow-data --model logs/ci/follow/model.json --manifest logs/ci/follow/split.json -o logs/ci/held-out.json
       - run: python -m pytest -q
   adapters:
     runs-on: ubuntu-latest

@@ -6,13 +6,14 @@ from dataclasses import replace
 from pathlib import Path
 import re
 
+from wzry_ai.config.hero_profiles import HERO_KEYS
 from wzry_ai.control.arbiter import UI_TARGETS
 from wzry_ai.game_manager.practice_flow import ALL_STATES
 from wzry_ai.resources.catalog import catalog
 from wzry_ai.runtime.contracts import Interface, Observation
 from .trace import read_trace, TraceWriter, Step
 
-_ROLES = {"ui", "icons", "minimap", "health", "events"}
+_ROLES = {"ui", "icons", "minimap", "health", "events", "arena"}
 _STATUS = {"ok", "error", "skipped", "disabled", "unavailable", "expired"}
 _SIGNAL = {
     "form",
@@ -30,6 +31,7 @@ _SIGNAL = {
     "buy_item",
     "link",
     "stance",
+    "shield",
 }
 _VALUE = {
     "ready",
@@ -45,6 +47,7 @@ _VALUE = {
     "unknown",
     "attack",
     "defense",
+    "intact",
     "cancelled",
     "finished",
 }
@@ -68,7 +71,7 @@ def redact(obs, number, generation, elapsed):
         ui.state if ui.state in ALL_STATES else "unknown",
         ui.confidence,
         {k: p for k, p in ui.hits.items() if k in UI_TARGETS and _point(p)},
-        ui.selected if ui.selected in {"yao", "caiwenji", "mingshiyin"} else "",
+        ui.selected if ui.selected in HERO_KEYS else "",
         "manual_intervention" if ui.blocked else "",
         "redacted",
     )
@@ -90,7 +93,9 @@ def redact(obs, number, generation, elapsed):
         tuple(detection(d) for d in obs.bars if 0 <= d.x < 1920 and 0 <= d.y < 1080),
         tuple(
             replace(
-                e, box=_box(e.box), owner=e.owner if e.owner in {"self", "ally", "enemy"} else "unknown"
+                e,
+                box=_box(e.box),
+                owner=e.owner if e.owner in {"self", "ally", "enemy"} else "unknown",
             )
             for e in obs.events
             if e.name in _EVENTS
@@ -98,6 +103,8 @@ def redact(obs, number, generation, elapsed):
         signals,
         {k: v if v in _STATUS else "error" for k, v in obs.status.items() if k in _ROLES},
         {k: min(v, 60000.0) for k, v in obs.age_ms.items() if k in _ROLES},
+        cues=obs.cues,
+        arena_map=obs.arena_map if re.fullmatch(r"[a-f0-9]{64}", obs.arena_map) else "",
     )
 
 
@@ -109,8 +116,13 @@ def export_clip(source, output, *, first=1, last=None):
     if first < 1 or (last is not None and last < first) or Path(output).suffix.lower() != ".jsonl":
         raise ValueError("请指定从 1 开始的有效片段和新 JSONL 文件")
     stream = read_trace(source)
-    next(stream)
+    header = next(stream)
     engine = Engine()
+    resources = {
+        **engine.resources,
+        "redacted": True,
+        "synthetic": bool(header["resources"].get("synthetic")),
+    }
     count = gen = 0
     prev = None
     with ExitStack() as stack:
@@ -121,9 +133,7 @@ def export_clip(source, output, *, first=1, last=None):
             if last is not None and i > last:
                 break
             if not count:
-                writer = stack.enter_context(
-                    TraceWriter(output, {**engine.resources, "redacted": True}, mode="replay")
-                )
+                writer = stack.enter_context(TraceWriter(output, resources, mode="replay"))
             original = Observation.from_dict(row["observation"])
             if original.generation != prev:
                 prev = original.generation

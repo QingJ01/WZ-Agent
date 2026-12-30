@@ -30,6 +30,7 @@ class Step:
     # the policy recomputed on this pass. None means a first-hand capture.
     recorded: tuple[Intent, ...] | None = None
     recorded_episode: int | None = None
+    telemetry: dict | None = None
 
 
 class TraceWriter:
@@ -97,6 +98,16 @@ def _validated(row):
         isinstance(row.get(k), dict) for k in ("observation", "decision")
     ):
         raise ValueError("轨迹含未知记录或重复会话头")
+    telemetry = row.get("telemetry")
+    if telemetry is not None and (
+        not isinstance(telemetry, dict)
+        or not telemetry.keys() <= {"decision_age_ms", "authorized", "suspended"}
+        or any(type(value) is not bool for k, value in telemetry.items() if k != "decision_age_ms")
+        or type(telemetry.get("decision_age_ms")) not in (float, int)
+        or not isfinite(telemetry["decision_age_ms"])
+        or telemetry["decision_age_ms"] < 0
+    ):
+        raise ValueError("帧龄与控制状态无效")
     o, d = row["observation"], row["decision"]
     obs = Observation.from_dict(o)
     if (
@@ -150,6 +161,11 @@ def _validated(row):
             raise ValueError("动作列表格式错误")
         for obj in group:
             intent = Intent(**obj)
+            if intent.aim:
+                from wzry_ai.control.arbiter import valid_shape
+
+                if not valid_shape(intent):
+                    raise ValueError("定向动作无效")
             if (
                 not all(
                     isinstance(v, str)
@@ -249,7 +265,27 @@ def compare(left: str | Path, right: str | Path) -> dict:
                 "blocked": d["blocked"],
                 "actions": d["accepted"],
                 "rejected": d["rejected"],
-                **{k: d["world"].get(k) for k in ("follow", "protect", "battle", "events")},
+                **{
+                    k: d["world"].get(k)
+                    for k in (
+                        "follow",
+                        "protect",
+                        "battle",
+                        "events",
+                        "host_id",
+                        "linked_id",
+                        "anchor",
+                        "can_detach",
+                        "recent_danger",
+                        "towers",
+                        "tower_attack_self",
+                        "tower_danger",
+                        "outnumbered",
+                        "navigation",
+                        "path",
+                        "follow_shadow",
+                    )
+                },
             }
         return head, records, facts
 
@@ -305,12 +341,15 @@ def next_marker(path, kind, *, after=0, episode=None):
             continue
         if {
             "开局": start,
-            "拒绝": d["blocked"] or d["rejected"] or any(r["outcome"] == "rejected" for r in receipts),
+            "拒绝": d["blocked"]
+            or d["rejected"]
+            or any(r["outcome"] == "rejected" for r in receipts),
             "换目标": world.get("selection") == "switch",
             "无路或卡住": world.get("navigation")
             in {"stuck_stop", "map_unavailable", "unreachable", "retreat_blocked", "detour"},
             "反馈失败": any(
-                r.get("feedback") == "unconfirmed"
+                r.get("feedback") in {"unconfirmed", "wrong_target"}
+                or r.get("target_feedback") == "wrong_target"
                 for r in world.get("feedback", [])
                 if isinstance(r, dict)
             )

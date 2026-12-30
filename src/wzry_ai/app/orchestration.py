@@ -15,7 +15,9 @@ def main(adb_device: Optional[str] = None) -> None:
 
     # 导入配置
     resolved_device = adb_device or os.environ.get("WZRY_ADB_DEVICE", "").strip()
-    logger.info("WZ-Agent · 5v5 人机练习 · 瑶 / 蔡文姬 / 明世隐")
+    from wzry_ai.config.hero_profiles import PROFILES
+
+    logger.info("WZ-Agent · 5v5 人机练习 · " + " / ".join(p.display for p in PROFILES.values()))
 
     # 导入并调用主游戏循环
     from .game_loop import run_game_loop

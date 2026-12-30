@@ -25,9 +25,11 @@ class Engine:
         heroes=None,
         practice=False,
         policy=None,
+        follow_ranker=None,
         react_to_events=False,
         scale=(MINIMAP_SCALE_X, MINIMAP_SCALE_Y),
         concurrent=True,
+        aim=False,
         levels=("level_ult", "level_1", "level_2"),
     ):
         self.map_error = ""
@@ -43,14 +45,16 @@ class Engine:
         self.heroes = tuple(heroes or HERO_SELECT_PRIORITY)
         if len(set(self.heroes)) != len(self.heroes) or not set(self.heroes) <= SUPPORTED:
             raise ValueError("选人顺序含重复或未支持的英雄")
-        if not all(type(v) is bool for v in (practice, concurrent, react_to_events)):
+        if not all(type(v) is bool for v in (practice, concurrent, react_to_events, aim)):
             raise ValueError("决策开关必须是布尔值")
         self.initial_practice = practice
         self.scale = tuple(scale)
         if len(self.scale) != 2 or not all(0 < c <= 1920 for c in self.scale):
             raise ValueError("视野缩放比例不正确")
         self.policy = policy
+        self.follow_ranker = follow_ranker
         self.concurrent = concurrent
+        self.aim = aim and concurrent
         self.react_to_events = react_to_events
         self.levels = tuple(levels)
         if not set(self.levels) <= {"level_1", "level_2", "level_ult"}:
@@ -68,15 +72,25 @@ class Engine:
             "levels": list(levels),
             "react_to_events": react_to_events,
         }
+        if self.aim:
+            config["aim"] = True
         self.resources = {
-            "engine": "practice-v3",
+            "engine": "practice-v4",
             "config": config,
             "config_hash": sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
             "map": nav.version if nav else None,
             "policy": getattr(policy, "fingerprint", None),
         }
+        self.resources["follow_ranker"] = getattr(follow_ranker, "fingerprint", None)
 
     def _clear(self):
+        # Keep only defensive state across reacquisition in the same match.
+        # A new generation, layout or end screen invalidates even this state.
+        if self.locked_hero and self.context:
+            ctx = self.context
+            self._safety = (self.locked_hero, ctx.field, ctx.threat_memory, ctx.recall_until)
+        self._reserved = None
+        self._prior = None
         self.context = None
         self.identity = ""
         self.identity_count = 0
@@ -84,13 +98,18 @@ class Engine:
         self.feedback_log = Feedback()
 
     def _reset(self, practice=False):
+        self.opening = False
         self.flow = PracticeFlow(self.heroes, practice=practice)
         self.layout = None
         self.locked_hero = ""
+        self._safety = None
         self._clear()
 
     def _confirm(self, obs, ui):
+        if ui.stage == "game_loading_vs" and not ui.blocked:
+            self.opening = True
         if ui.ended:
+            self.opening = False
             # Reconfirmation after a temporary occlusion or a transport change
             # must not split the same match across training partitions.
             if ui.stage in {
@@ -103,6 +122,7 @@ class Engine:
             }:
                 self.awaiting_game = True
             self.locked_hero = ""
+            self._safety = None
             self._clear()
         if ui.blocked:
             return ui.blocked
@@ -118,10 +138,34 @@ class Engine:
             else []
         )
         if len(found) != 1:
-            if obs.at - self.identity_at > 0.65:
+            hidden_attached = (
+                not found
+                and self.context
+                and self.context.policy.config["has_attach_skill"]
+                and obs.fresh("icons")
+                and obs.signals.get("form") == "attached"
+                and obs.at - self.identity_at < 2.5
+            )
+            if obs.at - self.identity_at > 0.65 and not hidden_attached:
                 self._clear()
             return "no_identity" if len(found) < 2 else "ambiguous_self"
         key = found[0].key
+        # Quarantine a conflicting frame without transferring cooldowns,
+        # pending feedback or the practice authorization to a different hero.
+        if self.context and self.locked_hero and key != self.locked_hero:
+            reserved = (self.context, self.identity_at, self.feedback_log)
+            self._clear()
+            self._reserved = reserved
+            self.identity, self.identity_count, self.identity_at = key, 1, obs.at
+            if key not in SUPPORTED:
+                return "unsupported_hero"
+            return "selection_mismatch" if self.flow.selected else "identity_changed"
+        if self._reserved and key == self.locked_hero:
+            ctx, at, pending = self._reserved
+            self._clear()
+            if obs.at - at <= 0.65:
+                self.identity, self.identity_at, self.identity_count = key, at, 1
+                self.context, self.feedback_log = ctx, pending
         if key not in SUPPORTED:
             self._clear()
             return "unsupported_hero"
@@ -142,13 +186,35 @@ class Engine:
         self.identity_at = obs.at
         self.identity_count += 1
         if self.identity_count < 2:
+            self._prior = obs
             return "confirming_identity"
         if not self.context:
             try:
-                self.context = Episode(key, self.nav, self.scale, self.levels, self.react_to_events)
+                self.context = Episode(
+                    key,
+                    self.nav,
+                    self.scale,
+                    self.levels,
+                    self.react_to_events,
+                    aim=self.aim,
+                    concurrent=self.concurrent,
+                )
+                self.context.field.opening = self.opening
+                if self._safety and self._safety[0] == key and not self.awaiting_game:
+                    _, self.context.field, self.context.threat_memory, self.context.recall_until = (
+                        self._safety
+                    )
+                    self.context.interrupt()
+                self._safety = None
+                self.opening = False
+                self.context.health.prime(self._prior)
+                self._prior = None
             except (ImportError, ValueError, AttributeError, KeyError):
                 self._clear()
                 return "strategy_unavailable"
+            if self.locked_hero and self.locked_hero != key:
+                self.flow.practice = False
+            self._reserved = None
             self.locked_hero = key
             if self.awaiting_game:
                 self.episode += 1
@@ -156,7 +222,7 @@ class Engine:
         return ""
 
     def _rank(self, ctx, state, proposals, learned):
-        from wzry_ai.learning.metrics import PROTECTED, OFFENSIVE
+        from wzry_ai.learning.metrics import ranking_locked, OFFENSIVE
 
         original = tuple(proposals)
         info, ranked = self.policy.consider(ctx.policy.key, state, original, learned)
@@ -185,7 +251,7 @@ class Engine:
             or not changed
             or len(original) != len(changed)
             or not self.policy.threshold <= info["confidence"] <= 1
-            or any(p.action in PROTECTED | {"recall"} or p.priority >= 90 for p in original)
+            or ranking_locked(original)
         ):
             raise ValueError("候选策略不能接管此局面")
         first = changed[0]
@@ -214,11 +280,27 @@ class Engine:
         self.last_decision = None
         if self.layout is not None and self.layout != obs.layout:
             self._clear()
+            self._safety = None
             return idle("layout_changed")
         self.layout = obs.layout
+        if (obs.cues or obs.arena_map) and (not self.nav or obs.arena_map != self.nav.version):
+            return idle("arena_mismatch")
         ui = self.flow.step(obs)
         pending = self.feedback_log
-        problem = self._confirm(obs, ui)
+        # Keep bad measurements out of episode history. Protected interfaces
+        # and settlement still have priority over a simultaneous detector fault.
+        if (
+            not ui.ended
+            and ui.stage == "in_game"
+            and not ui.blocked
+            and any(
+                obs.status.get(k) in {"error", "unavailable"}
+                for k in ("ui", "minimap", "health", "arena")
+            )
+        ):
+            problem = "perception_error"
+        else:
+            problem = self._confirm(obs, ui)
         info = {"practice": self.flow.practice, "map_error": self.map_error}
         proposals = []
         state = None
@@ -231,6 +313,23 @@ class Engine:
             hero = ctx.policy.display
             battle, state, proposals, problem = ctx.step(obs)
             info.update(battle)
+            if self.follow_ranker and state:
+                # The shadow only receives copies of scalar facts, never proposals or the writer.
+                try:
+                    from copy import deepcopy
+
+                    info["follow_shadow"] = self.follow_ranker.compare(
+                        deepcopy(battle), obs.at, (self.episode, obs.generation, ctx.policy.key)
+                    )
+                except (
+                    ArithmeticError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    RuntimeError,
+                    AttributeError,
+                ):
+                    info["follow_shadow"] = {"abstain": "unavailable", "shadow_only": True}
             allowed = ctx.policy.allowed
             learned = ctx.policy.learned_actions
             if self.policy and state and learned:
@@ -242,9 +341,15 @@ class Engine:
                     candidate = {"rejected": "policy_error", "detail": type(exc).__name__}
         elif ui.intent and not problem:
             proposals = [ui.intent]
+        if problem and problem != "confirming_identity":
+            self._prior = None
+            paused = self.context or (self._reserved[0] if self._reserved else None)
+            if paused:
+                paused.interrupt()
         info["feedback"] = pending.check(
             obs,
             linked_id=info.get("linked_id"),
+            host_id=info.get("host_id"),
             allow_hud=bool(hero and not problem and pending is self.feedback_log),
         )
         accepted, rejected = arbitrate(

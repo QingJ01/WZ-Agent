@@ -1,6 +1,6 @@
 # 文档索引
 
-当前版本请先看 [M0–M4 实现与实测](upgrade/IMPLEMENTATION.md)。升级前的设计依据见 [架构与功能升级规划](UPGRADE_PLAN.md)、[12 份参考资料评审](upgrade/REFERENCE_AUDIT.md) 和 [分阶段交付与验收](upgrade/DELIVERY.md)。规划中的功能与当前版本的使用说明分开维护。
+当前版本请先看 [P0–P2 修复与离线验收](upgrade/P0-P2.md)。前一阶段记录见 [M0–M4 实现与实测](upgrade/IMPLEMENTATION.md)。升级前的设计依据见 [架构与功能升级规划](UPGRADE_PLAN.md)、[12 份参考资料评审](upgrade/REFERENCE_AUDIT.md) 和 [分阶段交付与验收](upgrade/DELIVERY.md)。规划中的功能与当前版本的使用说明分开维护。
 
 下表按首次使用顺序排列。
 

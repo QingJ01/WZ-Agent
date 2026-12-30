@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from wzry_ai.config.hero_profiles import DEFAULT_HEROES
+
 import argparse
 from contextlib import contextmanager
 import json
@@ -32,6 +34,7 @@ def parser():
 
     def visual(p):
         p.add_argument("--layout")
+        p.add_argument("--arena", help="可选本地战场标定 JSON，与导航地图绑定")
         p.add_argument("--events", action="store_true", help="可选事件模型")
         map_options(p)
 
@@ -41,6 +44,7 @@ def parser():
     output(p, True)
     p = command("check", "检查模型、布局、界面和地图。默认不连接设备")
     visual(p)
+    p.add_argument("--follow-model", help="校验跟随排序 JSON，仅对照")
     p.add_argument("--offline", action="store_true", help="只检查结构化回放依赖")
     p.add_argument("--device", help="额外只读检查指定设备")
     p.add_argument("--adb")
@@ -55,6 +59,12 @@ def parser():
     p.add_argument("--minimap", default="0,0,360,380")
     p.add_argument("--view", default="101x57")
     p.add_argument("--buttons", default="", help="示例 q=1500,900;e=1600,820")
+    p.add_argument(
+        "--aim-radius",
+        type=int,
+        default=0,
+        help="技能拖动半径，0 关闭，标定后 24–128，执行仅限 scrcpy",
+    )
     p.add_argument("--joystick", default="288,885,108")
     p.add_argument("--state-roi", default="", help="形态或链接图标特征区 左,上,宽,高")
     p.add_argument("--tether-dy", type=int, default=104, help="连接线相对血条中心的垂直偏移")
@@ -68,7 +78,8 @@ def parser():
     p.add_argument("--scopes", default="", help="逗号分隔 ui,battle,maintenance,prepare")
     p.add_argument("--source", choices=("auto", "adb", "scrcpy"), default="auto")
     p.add_argument("--duration", type=float, default=0)
-    p.add_argument("--heroes", default="yao,caiwenji,mingshiyin")
+    p.add_argument("--follow-model", help="跟随排序 JSON，仅对照")
+    p.add_argument("--heroes", default=DEFAULT_HEROES)
     p.add_argument("--max-frames", type=int, default=0)
     p.add_argument("--practice", action="store_true", help="确认当前设备已在受控人机练习中")
     visual(p)
@@ -78,6 +89,7 @@ def parser():
     p.add_argument("--max-frames", type=int, default=0)
     p.add_argument("--preview", help="逐帧叠加图目录，录像预览含原始画面")
     p.add_argument("--require-match", action="store_true", help="要求轨迹的决策资源相同")
+    p.add_argument("--follow-model", help="跟随排序 JSON，仅对照")
     p.add_argument("--candidate", help="仅用于旁路对照")
     p.add_argument("--practice", action="store_true")
     visual(p)
@@ -106,6 +118,24 @@ def parser():
             p.add_argument("--seed", type=int, default=2026)
             p.add_argument("--size", type=int, default=384)
         output(p, True)
+    p = command("arena-build", "从本地参考底图生成战场标定初稿")
+    p.add_argument("sources", nargs="+")
+    p.add_argument("--playfield", help="参考底图映射到的小地图左,上,右,下边界")
+    p.add_argument(
+        "--tower-radius", type=float, required=True, help="以小地图像素为单位，需依据目标画面校准"
+    )
+    line = p.add_mutually_exclusive_group()
+    line.add_argument("--roster", help="固定阵容 JSON")
+    line.add_argument("--slots", help="加载界面十个头像区域 JSON")
+    map_options(p)
+    output(p, True)
+    p = command("portrait-benchmark", "按模拟对局对照两阶段头像识别和默认小地图模型")
+    p.add_argument("sources", nargs="+")
+    p.add_argument("--weights")
+    p.add_argument("--games", type=int, default=20)
+    p.add_argument("--seed", type=int, default=3969)
+    p.add_argument("--no-baseline", action="store_true", help="跳过 387 类权重推理")
+    output(p, True)
     p = command("benchmark", "逐图检查合成数据集上的小地图检测和阵营错误")
     p.add_argument("dataset")
     p.add_argument("--split", choices=("train", "val", "test"))
@@ -129,6 +159,31 @@ def parser():
     )
     map_options(p)
     output(p)
+    p = command("match-report", "逐局统计控制、附身、跟随与技能闲置")
+    p.add_argument("source")
+    output(p)
+    p = command("follow-example", "生成离线跟随示范，仅验证流程")
+    p.add_argument("--games", type=int, default=15)
+    p.add_argument("--seed", type=int, default=3969)
+    output(p, True)
+    for name, title in [
+        ("follow-audit", "审核摇杆方向与候选队友"),
+        ("follow-train", "按局训练跟随排序，仅对照"),
+        ("follow-evaluate", "使用冻结的留出对局复评跟随排序"),
+    ]:
+        p = command(name, title)
+        p.add_argument("paths", nargs="+")
+        p.add_argument("--reviews", help="跟随样本纠错 JSON")
+        if name == "follow-evaluate":
+            p.add_argument("--model", required=True)
+            p.add_argument("--manifest", required=True)
+        else:
+            p.add_argument("--seed", type=int, default=42)
+        if name == "follow-train":
+            p.add_argument("--epochs", type=int, default=60)
+        if name == "follow-audit":
+            p.add_argument("--samples", action="store_true")
+        output(p, name == "follow-train")
     for name, details in [
         ("audit", "审核 v1/v2/v3 数据、时钟、来源和按局拆分"),
         ("review", "记录指定样本的人工纠错或剔除"),
@@ -230,6 +285,8 @@ def live(a):
         "WZRY_LAYOUT": a.layout,
         "WZRY_MAP_DIR": a.map_dir,
         "WZRY_MAP_ID": a.map_id,
+        "WZRY_ARENA": a.arena,
+        "WZRY_FOLLOW_MODEL": a.follow_model,
         "WZRY_EVENTS_ENABLED": str(int(a.events)),
     }
     if a.mode != "execute" and a.scopes.strip():
@@ -256,6 +313,34 @@ def operate(a):
 
         main([])
         return None
+    if command == "match-report":
+        from .replay.match_report import match_report
+
+        return write_report(a.output, match_report(a.source))
+    if command == "follow-example":
+        from .replay.example import follow_example
+
+        return follow_example(a.output, games=a.games, seed=a.seed)
+    if command in {"follow-audit", "follow-train", "follow-evaluate"}:
+        from .learning.follow_data import (
+            audit as audit_follow,
+            train as train_follow,
+            evaluate_saved,
+        )
+
+        if command == "follow-train":
+            report = train_follow(
+                a.paths, a.output, seed=a.seed, reviews=a.reviews, epochs=a.epochs
+            )
+            return {k: v for k, v in report.items() if k != "partition"}
+        if command == "follow-evaluate":
+            return write_report(
+                a.output, evaluate_saved(a.paths, a.model, a.manifest, reviews=a.reviews)
+            )
+        parts, report = audit_follow(a.paths, seed=a.seed, reviews=a.reviews)
+        if a.samples:
+            report["examples"] = [s.summary() for group in parts.values() for s in group]
+        return write_report(a.output, report)
     if command == "check":
         if a.offline and a.device:
             raise ValueError("离线预检不能读取设备")
@@ -264,6 +349,8 @@ def operate(a):
             layout=a.layout,
             map_dir=a.map_dir,
             map_id=a.map_id,
+            arena=a.arena,
+            follow_model=a.follow_model,
             inspect_vision=not a.offline,
         )
         if a.device:
@@ -305,13 +392,16 @@ def operate(a):
             map_dir=a.map_dir,
             map_id=a.map_id,
             candidate=a.candidate,
+            follow_model=a.follow_model,
             practice=a.practice,
         )
         vision = None
         if Path(a.source).suffix.lower() != ".jsonl":
             from .app.game_loop import make_vision
 
-            vision = make_vision(events=a.events)
+            vision = make_vision(events=a.events, arena=a.arena or "", nav=engine.nav)
+        elif a.arena:
+            raise ValueError("结构化轨迹使用已记录的观测，无需指定 --arena")
         return run_replay(
             a.source,
             a.output,
@@ -344,6 +434,31 @@ def operate(a):
             "partitions": report["partitions"],
             "synthetic": True,
         }
+    if command == "arena-build":
+        from .resources.arena_builder import build
+        from .resources.maps import NavigationMap
+
+        return build(
+            op.load_assets(a.sources),
+            NavigationMap.load(a.map_dir, expected=a.map_id),
+            a.output,
+            radius=a.tower_radius,
+            roster=op.json_file(a.roster),
+            slots=op.json_file(a.slots),
+            rect=op.numbers(a.playfield, 4) if a.playfield else None,
+        )
+    if command == "portrait-benchmark":
+        from .resources.portrait_benchmark import evaluate
+
+        report = evaluate(
+            op.load_assets(a.sources),
+            games=a.games,
+            seed=a.seed,
+            baseline=not a.no_baseline,
+            weights=a.weights,
+        )
+        write_report(a.output, report)
+        return {"games": a.games, "synthetic": True, "test": report["scores"]["test"]["total"]}
     if command == "benchmark":
         from .resources.benchmark import benchmark
 

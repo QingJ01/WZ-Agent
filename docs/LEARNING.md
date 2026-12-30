@@ -1,6 +1,6 @@
 # 从示范到候选策略
 
-训练目标限定为瑶的技能分类。蔡文姬与明世隐保持独立规则。训练、评估和选择都可离线完成。使用 `requirements-training.txt`，无需视觉权重。实际采集另需设备和视觉组件。
+本项目有两种独立的学习任务。第 1–4 节讲瑶的技能分类，需 `requirements-training.txt`。第 5–6 节讲跟随对象的排序对照和逐局评估，基础依赖即可运行。蔡文姬和明世隐仍按独立规则施法。离线训练和评估无需视觉权重，实际采集另需设备和视觉组件。
 
 ## 1. 复现一次完整比较与回退
 
@@ -54,3 +54,40 @@ python scripts/wz.py audit logs/human_demos --source human --hero yao --samples 
 - 达标需验证集可用、分区无重复、坐标和时钟通过检查、人工留出集有效、未混入合成或无局号数据。每项申请的动作以及附身、召唤师技能、主动装备和恢复均须至少 30 个独立事件，分布在至少 5 局。同局同动作相隔至少 1 秒才再计一次。有效输出的宏 F1 必须优于规则，保命遗漏和误释放不得增加，原有验证质量检查也须通过。
 - 规则已提出保护、回城或高优先级建议时不能替换。候选只能提升已有合法进攻建议的顺序，不创建动作、不改变目标和有效期。低置信度、身份不符或不合法时保留规则。模型文件或报告错误时先排查本地文件，勿绕过校验。
 - 当前合成示例不符合启用条件。真实示范尚待积累。模型选择与设备授权相互独立，版本登记不会启动控制。
+
+
+## 5. 跟随排序与重算
+
+`follow-v3` 是 151 维的队友排序模型，和旧版瑶 42 维技能模型独立。旧模型不能给方向、改变目标或控制下车。新模型仅输出 `world.follow_shadow`，没有登记为可执行模型的入口。即使评分很高也只显示对照结果。
+
+```sh
+python scripts/wz.py follow-example --games 15 --seed 3969 -o logs/follow-data
+python scripts/wz.py follow-audit logs/follow-data --samples -o logs/follow-audit.json
+python scripts/wz.py follow-train logs/follow-data -o logs/follow-v1
+python scripts/wz.py follow-evaluate logs/follow-data --model logs/follow-v1/model.json --manifest logs/follow-v1/split.json -o logs/follow-test.json
+python scripts/wz.py check --offline --follow-model logs/follow-v1/model.json
+python scripts/wz.py replay logs/follow-data/follow-000.jsonl --follow-model logs/follow-v1/model.json -o logs/shadow.jsonl
+python scripts/wz.py replay logs/shadow.jsonl --follow-model logs/follow-v1/model.json --require-match -o logs/shadow-second.jsonl
+python scripts/wz.py compare logs/shadow.jsonl logs/shadow-second.jsonl --strict
+python scripts/wz.py match-report logs/shadow.jsonl -o logs/shadow-report.json
+```
+
+- 仅取原始 `demo` 记录的人工移动输入。匹配同局、同代次、同英雄、动作前不超过 250 毫秒的观测。排除时钟不可靠、摇杆幅度不足、危险或撤退、附身及鹿灵、候选不够、方向不明确和重复输入。默认余弦至少 0.88，与次选相差至少 0.18。走位只能提供弱标签。
+- 特征包含血量及是否已知、英雄键、距离、压力、相对位移和过去的选择。零血和未知分开。历史只向前读，换局或间隔超过 0.6 秒重置。
+- `follow-audit --samples` 输出的 `examples` 包含样本 `id`、候选、方向目标和规则对象。使用单独 JSON 纠错，键为完整的 64 位样本 ID，值例如 `{"target":"当帧候选ID","reason":"人工标注的保护对象"}`。剔除用 `"target":"exclude"`。审核、训练和复评均传同一 `--reviews`。不要复用技能纠错文件。
+- 至少三局，按整局划分训练、验证和留出集。禁止跨分区重复局面或把合成示范与真实示范混训。用候选两两差值训练逻辑回归，验证集选轮次，留出局只用于最终评估。`report.json` 包含首选命中、规则首选命中、平均倒数排名、覆盖和分区。`split.json` 固定局号和样本摘要。`model.json` 记录特征顺序、权重、分区摘要及只读对照标记。变更特征或复核结果后需重训到新目录。
+- 运行时只有两名以上候选、首选分差至少 0.08 且可比时才报告选择。可在「版本」指定跟随文件，清空后恢复纯规则显示。旧轨迹可以读取。严格复算还需相同决策版本和模型指纹，轨迹不会加载文件内指定的模型路径。
+
+## 6. 逐局指标怎么读
+
+`match-report` 只读取结构化轨迹。报告注明是否合成、记录模式、时钟来源、帧数和证据缺口。只有已进入局内并分配局号的帧参与。没有分母的比例为 `null`。跨代次或超过 0.5 秒的间隔不累加时长。回放中的已发回执来自原始轨迹，回放设备写入总是 0。
+
+| 项目 | 口径 |
+|---|---|
+| 自身生命与阵亡 | 仅计新鲜、唯一且置信度至少 0.9 的自身血条。已存活后连续两帧为零才计一次观测下界，另报覆盖率 |
+| 附身 | 形态累计秒数与宿主身份、存活均有证据的秒数分列。指定对象反馈分正确、错误和未知。`known_accuracy` 的分母仅含正确与错误，另看未知占比 |
+| 跟随 | 跟随状态下目标可见且未附身的可评估帧中，距离不超过英雄跟随间距 1.5 倍的比例。另列排序可比较数与同意率 |
+| 技能 | 就绪时间与同一观测间隔未发相应动作的时长分开。只在执行或人工示范时统计闲置，不代表每次都应施放 |
+| 控制 | `online_rate` 是原执行会话有授权遥测的局内帧中，仍有战斗权限、已确认练习且未挂起的比例。另列实际发送帧、挂起帧和过期请求。跳帧和无动作帧不能等同于撤权 |
+| 回城 | 已发次数、请求时安全证据、见过读条、明确完成、取消、未知及明确结果出现前 8 秒内发移动的次数。提前移动可能是遇袭后的正确中断。见[结果模板要求](RESOURCES.md#标定文件的字段)，无明确结果记为未知 |
+| 延迟 | `decision_age_ms` 报 P50、P95、P99。ADB 从截图请求起算，scrcpy 从解码回调起算。后者不包含设备编码和传输时间，二者都不等于按键到达设备的时间 |

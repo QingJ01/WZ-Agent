@@ -32,6 +32,7 @@ def make_layout(
     buttons="",
     state_roi="",
     tether_dy=104,
+    aim_radius=0,
 ):
     points = []
     for entry in filter(str.strip, buttons.split(";")):
@@ -50,6 +51,7 @@ def make_layout(
         buttons=tuple(points),
         state_roi=numbers(state_roi, 4) if state_roi else None,
         tether_dy=int(tether_dy),
+        aim_radius=int(aim_radius),
     )
     verify_layout(layout)
     return layout
@@ -59,6 +61,11 @@ def verify_layout(layout):
     if not layout.landscape:
         raise ValueError("校准后仍是竖屏，请核对裁切和旋转")
     points = [(0, 0), (1919, 1079), layout.joystick[:2], *layout.taps.values()]
+    if layout.aim_radius:
+        for k in ("q", "e", "r"):
+            x, y = layout.taps[k]
+            r = layout.aim_radius
+            points.extend([(x + r, y), (x, y + r), (x - r, y), (x, y - r)])
     err = max(dist(layout.from_raw(layout.to_raw(p)), p) for p in points)
     if err > 1e-4:
         raise ValueError("按键坐标往返超差")
@@ -67,6 +74,7 @@ def verify_layout(layout):
         "video": layout.video,
         "touch": layout.touch,
         "checked_points": len(points),
+        "aim_radius": layout.aim_radius,
         "error_px": round(err, 6),
     }
 
@@ -83,6 +91,8 @@ def calibration_view(image, layout):
     x, y, r = layout.joystick
     cv2.circle(display, (x, y), r, (20, 220, 250), 3)
     for key, (x, y) in layout.taps.items():
+        if layout.aim_radius and key in {"q", "e", "r"}:
+            cv2.circle(display, (x, y), layout.aim_radius, (220, 170, 45), 2)
         cv2.drawMarker(display, (x, y), (45, 220, 255), markerSize=28, thickness=3)
         cv2.putText(
             display,
@@ -131,7 +141,17 @@ def adb_probe(serial, *, adb=None, screenshot=False):
     return info, frame
 
 
-def preflight(*, events=False, paths=None, layout=None, map_dir=None, map_id=None, inspect_vision=True):
+def preflight(
+    *,
+    events=False,
+    paths=None,
+    layout=None,
+    map_dir=None,
+    map_id=None,
+    arena=None,
+    follow_model=None,
+    inspect_vision=True,
+):
     from wzry_ai.config.model_manifest import MODELS, read_labels, verify_model
     from wzry_ai.game_manager.practice_flow import coverage
     from wzry_ai.resources.maps import NavigationMap
@@ -149,9 +169,27 @@ def preflight(*, events=False, paths=None, layout=None, map_dir=None, map_id=Non
     }
     data["labels"] = len(read_labels())
     try:
-        data["map"] = NavigationMap.load(map_dir, expected=map_id).version
-    except (OSError, ValueError, KeyError) as exc:
+        nav = NavigationMap.load(map_dir, expected=map_id)
+        data["map"] = nav.version
+        if arena:
+            from wzry_ai.detection.arena import ArenaReader
+
+            data["arena"] = ArenaReader(arena, nav).summary()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         data["errors"].append(f"地图校验失败，请检查整套地图文件。{exc}")
+    if follow_model:
+        from wzry_ai.learning.follow import Ranker, FEATURES, SCHEMA
+
+        try:
+            ranker = Ranker.open(follow_model)
+            data["follow_ranker"] = dict(
+                schema=SCHEMA,
+                dimension=len(FEATURES),
+                fingerprint=ranker.fingerprint,
+                shadow_only=True,
+            )
+        except (OSError, ValueError, TypeError, OverflowError) as exc:
+            data["errors"].append(f"跟随排序模型无效。{exc}")
     if layout:
         data.update(verify_layout(Layout.load(layout)))
     if inspect_vision:
@@ -201,7 +239,16 @@ def load_assets(sources, *, reviews=None, index=None):
     return collect(sources, reviews=json_file(reviews), legacy_index=json_file(index))
 
 
-def replay_options(source, *, layout=None, map_dir=None, map_id=None, candidate=None, practice=False):
+def replay_options(
+    source,
+    *,
+    layout=None,
+    map_dir=None,
+    map_id=None,
+    candidate=None,
+    follow_model=None,
+    practice=False,
+):
     from wzry_ai.replay.player import engine_for
 
     options = {}
@@ -209,6 +256,10 @@ def replay_options(source, *, layout=None, map_dir=None, map_id=None, candidate=
         from wzry_ai.resources.maps import NavigationMap
 
         options["nav"] = NavigationMap.load(map_dir, expected=map_id)
+    if follow_model:
+        from wzry_ai.learning.follow import Ranker
+
+        options["follow_ranker"] = Ranker.open(follow_model)
     if candidate:
         from wzry_ai.learning.candidates import Candidate
 
@@ -224,9 +275,14 @@ def explain(reason):
         "unknown_ui": "未识别当前界面。请检查遮挡、布局和界面模板。",
         "manual_intervention": "需要人工接管。处理登录、弹窗或限制后重新观察。",
         "selection_mismatch": "选人与局内身份不同，请核对英雄和小地图。",
-        "identity_changed": "本局英雄身份变化。请结束本局并检查小地图标注。",
+        "identity_changed": "身份与本局不符。已松手，等待原英雄重新确认。",
+        "perception_error": "关键感知通道异常。请查看小地图、界面、血条和标定状态。",
+        "recovering": "暂时挂起。需要连续三帧满足原授权、身份和时效。",
+        "recovery_timeout": "恢复超时，控制已撤销。请核验设备和练习画面。",
+        "arena_mismatch": "战场标定和导航地图不一致。请重新核对地图版本。",
+        "button_busy": "上一触点尚未抬起，当前点按未发送。",
         "no_identity": "未定位自己。检查小地图裁切和模型。",
-        "unsupported_hero": "仅支持瑶、蔡文姬和明世隐。",
+        "unsupported_hero": "当前英雄尚未注册可执行策略。",
         "confirming_identity": "等待下一帧确认英雄。",
         "debounce": "等待第二次界面确认。",
         "conflict": "存在互斥动作，已保留优先级更高的建议。",

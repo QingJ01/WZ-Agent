@@ -180,3 +180,53 @@ def test_diagnostic_threshold_does_not_change_live_detector():
     for invalid in (0, -1, 1.01, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="阈值"):
             benchmark("does-not-exist", confidence=invalid)
+
+
+def test_fast_battle_scan_keeps_confirmations_blockers_and_settlement(monkeypatch):
+    from wzry_ai.game_manager.interface import BLOCKERS
+
+    reader = InterfaceReader()
+    image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    calls = []
+    target = "match_confirm"
+
+    def match(name, *_):
+        calls.append(name)
+        return (1.0, (500, 500)) if name == target else None
+
+    monkeypatch.setattr(reader, "_match", match)
+    for target in (
+        "match_confirm",
+        "close1",
+        "rest",
+        "victory",
+        "defeat",
+        "continue",
+        "ranking_confirm",
+    ):
+        reader.previous = "in_game"
+        before = reader.observe(image)
+        reader.previous = "in_game"
+        calls.clear()
+        assert reader.observe(image, battle_only=True) == before
+        assert set(BLOCKERS).intersection(reader.templates) <= set(calls)
+        assert "ai_quick" not in calls
+    assert "match_confirm" in calls
+
+
+def test_battle_reader_uses_full_scan_again_at_one_second(monkeypatch):
+    view = Vision(detectors=fake_detectors(), events=False)
+    image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    flags = []
+    observe = view.reader.observe
+
+    def scan(image, *, battle_only=False):
+        flags.append(battle_only)
+        return observe(image, battle_only=battle_only)
+
+    monkeypatch.setattr(view.reader, "observe", scan)
+    for n in range(5):
+        assert view.observe(Frame(n + 1, n / 4, image), layout).ui.state == "in_game"
+    assert flags == [False, True, True, True, False]
+    assert view.observe(Frame(1, 0, image, generation=2), layout).ui.state == "in_game"
+    assert flags[-1] is False

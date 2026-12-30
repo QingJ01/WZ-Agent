@@ -50,7 +50,9 @@ HERO_AVATAR_PARENT_MODES = {"hero_select_main", "lane_select"}
 
 # 技能验证配置（选英雄主界面和分路选择界面需要验证的英雄）
 # 优先级英雄列表，用于技能图标验证
-SKILL_VERIFICATION_HEROES = ["yao", "caiwenji", "mingshiyin"]
+from wzry_ai.config.hero_profiles import HERO_KEYS
+
+SKILL_VERIFICATION_HEROES = list(HERO_KEYS)
 # 技能验证置信度阈值，高于此值认为技能验证通过
 SKILL_VERIFICATION_THRESHOLD = 0.7
 
@@ -78,32 +80,6 @@ PARENT_MODE_TO_STATE = {
 # 从状态定义模块导入状态特征映射表
 from .state_definitions import STATE_SIGNATURES
 
-
-def _get_template_confidence(template_name: str) -> float:
-    """
-    获取指定模板的置信度阈值
-
-    参数说明:
-        template_name: 模板名称字符串
-
-    返回值:
-        float: 该模板的置信度阈值，如果未配置则返回默认值
-
-    功能描述:
-        根据模板名称查询对应的置信度阈值，用于判断模板匹配是否成功
-    """
-    # 从配置字典中获取指定模板的置信度，如果不存在则返回默认值
-    configured_value = TEMPLATE_CONFIDENCE_THRESHOLDS.get(
-        template_name, DEFAULT_TEMPLATE_CONFIDENCE
-    )
-    if isinstance(configured_value, dict):
-        threshold = configured_value.get("threshold", DEFAULT_TEMPLATE_CONFIDENCE)
-        return (
-            threshold
-            if isinstance(threshold, (int, float))
-            else DEFAULT_TEMPLATE_CONFIDENCE
-        )
-    return float(configured_value)
 
 
 DetectionResult: TypeAlias = str | tuple[str, float]

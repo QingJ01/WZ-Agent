@@ -48,6 +48,7 @@ ACTION_KEYS = {
     "cast_e": KEY_SKILL_2,
     "cast_r": KEY_SKILL_ULT,
     "attach_teammate": KEY_SKILL_ULT,
+    "detach": KEY_SKILL_ULT,
     "cast_f": KEY_SUMMONER_F,
     "cast_active_item": KEY_ACTIVE_ITEM,
     "recover": KEY_SUMMONER_C,

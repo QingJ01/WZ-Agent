@@ -26,6 +26,16 @@ python -m pytest -q
 
 装 `requirements-test.txt` 可运行基础套件。额外安装 Torch、scrcpy-client 及适配依赖可以验证训练和传输模拟。显示服务可用时测试会创建隐藏 Tk 窗口，Linux 可用 `xvfb-run -a python -m pytest -q`。所有构造的演示和模型请放临时目录。回放与训练的端到端命令见[学习流程](../docs/LEARNING.md)。
 
+## P0–P2 干扰和证据
+
+```sh
+python -m pytest -q tests/test_recovery.py tests/test_battle_memory.py tests/test_offline_matches.py
+python -m pytest -q tests/test_arena_reader.py tests/test_field_tactics.py tests/test_directed_support.py
+python -m pytest -q tests/test_portrait_reader.py tests/test_follow_learning.py
+```
+
+从仓库根目录运行 `python -m tests.test_offline_matches --replicates 100` 可生成完整 JSON。将次数改为 20 可复现前 20 局。先把 `src` 加入 `PYTHONPATH`，例如在 macOS 或 Linux 使用 `export PYTHONPATH=src`，在 PowerShell 使用 `$env:PYTHONPATH="src"`。一次模拟为 6750 帧，时钟为 7.5 Hz，仅使用内存中的模拟设备。省略 `--replicates` 仍会跑固定故障、回城和多人反馈。更多命令见[完整验收](../docs/upgrade/P0-P2.md)。
+
 ## 定向测试
 
 | 测试范围 | 命令 |

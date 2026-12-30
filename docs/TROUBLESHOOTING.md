@@ -13,7 +13,11 @@
 | unknown_ui、manual_intervention、ambiguous_continue | 遮挡、弹窗、缺专用模板或无结算上下文。人工处理后恢复观察，先核对小地图和界面裁切。避免盲点通用确认按钮 |
 | confirming_identity、no_identity、unsupported_hero | 等待连续两帧确认自身。检查自己所在绿色类别、英雄选择与技能图标。不支持的英雄不创建技能实例 |
 | practice_unconfirmed、scope_denied | 检查是否确为受控人机练习、模式和本次授权范围。观察与示范只产生建议。未在受控练习时继续保持观察 |
-| revoked、expired、identity_changed | 断流、暂停、主动撤销或身份变更会阻断。查看帧龄、丢帧与处理延迟。先停止并确认已释放，再检查布局和连接 |
+| revoked、expired、identity_changed | 单帧冲突与超时先松手。检查恢复进度、帧龄与误认。已撤销时先核实触点释放和阻断原因，重新开始会话才能再次授权 |
+| recovering、perception_error | 需要连续三帧健康观测。查看 ui、health、minimap 和已启用的 arena 状态，排除输入断流、重复帧或旧布局。不要扩大动作有效期 |
+| arena_mismatch、tower_blocked | 核对地图指纹、四角标定与塔半径。塔状态不明仍按威胁处理。缺少可达安全点时保持停止 |
+| 多人未发出拖动 | 检查 scrcpy、拖动半径、射程、形态、技能就绪和头像与血条的关联。方向重合、目标身份或位置不清时放弃。形态确认和选中反馈分开统计 |
+| 跟随报告无样本、版本不一致 | 输入要用 demo 模式的原始 v3 示范。检查摇杆方向、时钟、候选数和分区。复评要用相同纠错表、模型和拆分清单，回放或脱敏片段不能替代人工示范 |
 | 触点偏移、layout_changed | 分开核对原始画面与触控尺寸、黑边、旋转和 getevent 轴范围。以校准预览复核，另存布局后再观察 |
 | map_unavailable、unreachable、stuck_stop | 恢复整套内置图或按[地图说明](RESOURCES.md)重建，核对锚点、旋转、半径和端点，不要只覆盖单个图层 |
 | 训练没有有效行 | 确认来源为人工或已发送规则、英雄为瑶、同局状态有效。用 `audit --samples` 看排除原因，核对时钟和坐标。纯观察轨迹不能充当示范 |

@@ -9,107 +9,10 @@
 # 从typing模块导入类型提示
 from typing import Any, Dict, List, Optional, Tuple
 
-# 从enum模块导入Enum，用于定义枚举类型
-from enum import Enum
+from wzry_ai.config.hero_profiles import PROFILES, StateType as StateType
 
-
-class StateType(Enum):
-    """
-    状态检测类型枚举
-
-    功能说明：
-        定义不同类型的状态检测方式
-        枚举值用于标识检测的是哪种状态
-    """
-
-    ULT_ICON = "ult_icon"  # 大招图标状态（如瑶的附身状态）
-    PASSIVE_ICON = "passive_icon"  # 被动技能图标状态
-    BUFF_ICON = "buff_icon"  # 增益效果图标状态
-    HP_BAR_COLOR = "hp_bar_color"  # 血条颜色变化检测
-    MANA_BAR_COLOR = "mana_bar_color"  # 蓝条/能量条颜色检测
-    CUSTOM_REGION = "custom_region"  # 自定义区域颜色检测
-
-
-# 状态检测配置结构类型别名
-# StateConfig是一个字典类型，用于存储单个状态的配置信息
 StateConfig = Dict[str, Any]
-
-# 英雄状态配置表（基于1920x1080分辨率）
-# 存储各英雄的状态检测配置，包括检测区域、颜色阈值等
-HERO_STATE_CONFIGS: Dict[str, StateConfig] = {
-    # 瑶的状态配置
-    "瑶": {
-        "description": "瑶 - 大招附身状态检测",  # 配置描述
-        "states": {  # 状态列表
-            "附身状态": {  # 状态名称
-                "type": StateType.ULT_ICON,  # 检测类型：大招图标
-                "region": (1738, 608, 40, 40),  # 检测区域：x坐标, y坐标, 宽度, 高度
-                "description": "大招图标区域，用于检测未附身/附身/鹿灵三种状态",
-                "colors": {  # 不同状态对应的颜色配置
-                    "未附身": {
-                        "bgr": (151, 181, 83),  # BGR颜色值（OpenCV使用BGR而非RGB）
-                        "description": "普通状态，绿色图标",
-                    },
-                    "附身": {
-                        "bgr": (150, 155, 109),
-                        "description": "附身队友状态，黄绿色图标",
-                    },
-                    "鹿灵": {
-                        "bgr": (107, 84, 213),
-                        "description": "鹿灵状态，蓝色图标",
-                    },
-                },
-                "threshold": 40.0,  # 颜色匹配阈值，小于此值认为匹配成功
-            }
-        },
-    },
-    # 蔡文姬的状态配置
-    "蔡文姬": {
-        "description": "蔡文姬 - 大招状态检测",
-        "states": {
-            "大招状态": {
-                "type": StateType.ULT_ICON,
-                "region": (1738, 608, 40, 40),
-                "description": "大招图标区域",
-                "colors": {
-                    "冷却中": {
-                        "bgr": (128, 128, 128),
-                        "description": "灰色，技能冷却中",
-                    },
-                    "可用": {"bgr": (255, 200, 100), "description": "金黄色，技能可用"},
-                    "释放中": {
-                        "bgr": (100, 255, 255),
-                        "description": "亮黄色，技能释放中",
-                    },
-                },
-                "threshold": 40.0,
-            }
-        },
-    },
-    # 明世隐的状态配置
-    "明世隐": {
-        "description": "明世隐 - 链接状态检测",
-        "states": {
-            "链接状态": {
-                "type": StateType.ULT_ICON,
-                "region": (1738, 608, 40, 40),
-                "description": "一技能链接状态",
-                "colors": {
-                    "未链接": {"bgr": (128, 128, 128), "description": "未链接任何目标"},
-                    "链接队友": {
-                        "bgr": (100, 255, 100),
-                        "description": "绿色，链接队友",
-                    },
-                    "链接敌人": {
-                        "bgr": (100, 100, 255),
-                        "description": "红色，链接敌人",
-                    },
-                },
-                "threshold": 40.0,
-            }
-        },
-    },
-}
+HERO_STATE_CONFIGS: Dict[str, StateConfig] = {p.display: p.state() for p in PROFILES.values()}
 
 
 def get_hero_state_config(hero_name: str) -> Optional[StateConfig]:

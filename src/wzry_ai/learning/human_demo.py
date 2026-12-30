@@ -783,12 +783,6 @@ def _resolve_source_name(value: str) -> str:
     return "adb_touch" if device_mode in {"android", "phone", "device"} else "windows_keyboard"
 
 
-def _parse_touch_size(value: str) -> tuple[int, int]:
-    parsed = _parse_optional_size(value)
-    if parsed[0] and parsed[1]:
-        return parsed[0], parsed[1]
-    return DEFAULT_TOUCH_SIZE
-
 
 def _resolve_touch_coordinate_sizes(
     touch_size_value: str,

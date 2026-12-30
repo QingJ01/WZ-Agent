@@ -145,6 +145,38 @@ def test_console_offline_roundtrip(tmp_path, monkeypatch):
         c.change("rollback")
         finish()
         assert not c.use_registry.get()
+
+        from wzry_ai.replay.example import follow_example
+
+        demos = tmp_path / "follow_demos"
+        follow_example(demos, games=5)
+        c.audit_dir.set(str(demos))
+        c.audit_follow()
+        finish()
+        assert c.reviewing_follow and len(c.samples) == 155
+        c.sample_list.selection_set(0)
+        c.select_sample()
+        c.review_note.set("另一名队友")
+        c.review_action.set(next(k for k in c.samples[0].features if k != c.samples[0].action))
+        c.correct()
+        finish()
+        assert sum(v.corrected for v in c.samples) == 1
+        assert Path(c.follow_reviews.get()).is_file()
+        with pytest.raises(ValueError, match="跟随"):
+            c.to_training()
+        c.train_follow()
+        finish()
+        assert Path(c.follow_model.get()).is_file()
+        c.evaluate_follow()
+        finish()
+        assert "已复评" in c.audit_status.get()
+        c.check()
+        finish()
+        assert "follow_ranker" in c.check_text.get("1.0", "end")
+        c.audit_dir.set(str(folder))
+        c.audit()
+        finish()
+        assert not c.reviewing_follow and len(c.samples) == 66
         c.shutdown()
     finally:
         root.destroy()

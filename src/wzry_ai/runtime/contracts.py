@@ -65,6 +65,57 @@ class Interface:
 
 
 @dataclass(frozen=True)
+class MapCue:
+    """A map observation in the same 360x380 plane as portraits."""
+
+    kind: str
+    team: str
+    x: float
+    y: float
+    state: str = "visible"
+    confidence: float = 1.0
+    radius: float = 0.0
+
+    def __post_init__(self):
+        if not isinstance(self.kind, str) or self.kind not in {
+            "tower",
+            "base",
+            "minion",
+            "recall",
+            "tyrant",
+            "overlord",
+            "camp",
+            "bush",
+        }:
+            raise ValueError("未知地图要素")
+        if (
+            not isinstance(self.team, str)
+            or not isinstance(self.state, str)
+            or self.team not in {"ally", "enemy", "neutral"}
+            or self.state not in {"visible", "unknown", "gone"}
+        ):
+            raise ValueError("地图要素阵营或状态错误")
+        if not all(
+            type(v) in (int, float) and isfinite(v)
+            for v in (self.x, self.y, self.confidence, self.radius)
+        ):
+            raise ValueError("地图要素值错误")
+        if not (
+            0 <= self.x < 360
+            and 0 <= self.y < 380
+            and 0 <= self.confidence <= 1
+            and 0 <= self.radius <= 80
+        ):
+            raise ValueError("地图要素超出范围")
+        if self.kind == "tower" and not (2 <= self.radius <= 80 and self.team != "neutral"):
+            raise ValueError("缺少有效塔半径或阵营")
+
+    @property
+    def point(self):
+        return (self.x, self.y)
+
+
+@dataclass(frozen=True)
 class Observation:
     frame: int
     at: float
@@ -80,8 +131,17 @@ class Observation:
     status: dict[str, str] = field(default_factory=dict)
     age_ms: dict[str, float] = field(default_factory=dict)
     timing_ms: dict[str, float] = field(default_factory=dict)
+    cues: tuple[MapCue, ...] = ()
+    arena_map: str = ""
 
     def __post_init__(self):
+        if (
+            not isinstance(self.arena_map, str)
+            or len(self.cues) > 192
+            or not all(isinstance(c, MapCue) for c in self.cues)
+        ):
+            raise ValueError("地图观测格式错误")
+        object.__setattr__(self, "cues", tuple(self.cues))
         if self.frame < 0 or self.generation < 1 or not isfinite(self.at) or self.at < 0:
             raise ValueError("观测时刻或代次无效")
         if any(v < 0 or not isfinite(v) for v in self.age_ms.values()):
@@ -96,6 +156,7 @@ class Observation:
         data["ui"] = Interface(**data.get("ui", {}))
         for key in ("minimap", "bars"):
             data[key] = tuple(Detection(**item) for item in data.get(key, ()))
+        data["cues"] = tuple(MapCue(**item) for item in data.get("cues", ()))
         data["events"] = tuple(Event(**item) for item in data.get("events", ()))
         return cls(**data)
 
@@ -112,8 +173,12 @@ class Intent:
     ttl_ms: int = 250
     source: str = "rule"
     expected: tuple[str, ...] = ()
+    aim: tuple[float, ...] = ()
 
     def __post_init__(self):
+        object.__setattr__(self, "aim", tuple(self.aim))
+        if any(type(v) not in (int, float) or not isfinite(v) for v in self.aim):
+            raise ValueError("瞄准向量无效")
         object.__setattr__(self, "point", tuple(self.point))
         object.__setattr__(self, "expected", tuple(self.expected))
         if self.ttl_ms <= 0 or not self.action or any(not isfinite(n) for n in self.point):

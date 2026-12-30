@@ -1385,89 +1385,6 @@ class EmulatorWindowFinder:
             # 单个窗口且分辨率不符合，报错退出
             raise RuntimeError(self._format_resolution_error(w, h))
 
-    def _scan_windows_multi(
-        self, windows: list, patterns: list, check_resolution: bool, emu_type: str
-    ) -> Optional[Tuple[int, str, Tuple[int, int, int, int]]]:
-        """
-        扫描多窗口，支持分辨率过滤（兼容旧代码）
-
-        多窗口策略：
-        - 先收集所有匹配的模拟器窗口
-        - 如果有多个窗口，只保留分辨率符合要求的
-        - 如果只有一个窗口且分辨率不符合，报错退出
-        """
-        if win32gui is None:
-            return None
-
-        win32gui_module = cast(Any, win32gui)
-
-        # 第一步：收集所有匹配的模拟器窗口
-        all_matched = []
-        for pattern in patterns:
-            for hwnd, title in windows:
-                if pattern in title:
-                    try:
-                        rect = win32gui_module.GetWindowRect(hwnd)
-                        w = rect[2] - rect[0]
-                        h = rect[3] - rect[1]
-                        # 过滤掉太小的窗口（可能是工具窗口）
-                        if w > 800 and h > 600:
-                            all_matched.append((hwnd, title, rect, w, h))
-                            logger.info(f"候选窗口: '{title}' ({w}x{h})")
-                    except Exception:  # win32gui 可能抛出 pywintypes.error
-                        continue
-
-        if not all_matched:
-            return None
-
-        logger.info(f"找到 {len(all_matched)} 个{emu_type}模拟器窗口")
-
-        if not check_resolution:
-            # 不检查分辨率，返回第一个
-            hwnd, title, rect, w, h = all_matched[0]
-            logger.info(f"选择窗口: '{title}' ({w}x{h})")
-            return hwnd, title, rect
-
-        # 第二步：按分辨率过滤
-        valid_windows = []
-        invalid_windows = []
-
-        for hwnd, title, rect, w, h in all_matched:
-            if self._is_resolution_valid(w, h):
-                valid_windows.append((hwnd, title, rect, w, h))
-            else:
-                invalid_windows.append((hwnd, title, rect, w, h))
-
-        # 多窗口情况：屏蔽不符合分辨率的
-        if len(all_matched) > 1:
-            if invalid_windows:
-                for hwnd, title, rect, w, h in invalid_windows:
-                    logger.warning(f"屏蔽窗口（分辨率不符合）: '{title}' ({w}x{h})")
-
-            if valid_windows:
-                hwnd, title, rect, w, h = valid_windows[0]
-                logger.info(f"选择窗口: '{title}' ({w}x{h})")
-                return hwnd, title, rect
-            else:
-                # 多个窗口但都不符合分辨率，报错退出
-                raise RuntimeError(
-                    f"找到 {len(all_matched)} 个模拟器窗口，但均不符合分辨率要求！\n"
-                    + self._format_resolution_error(
-                        all_matched[0][3], all_matched[0][4]
-                    )
-                )
-
-        # 单窗口情况
-        hwnd, title, rect, w, h = all_matched[0]
-        logger.info(f"找到窗口: '{title}' ({w}x{h})")
-
-        if valid_windows:
-            logger.info("分辨率检查通过")
-            return hwnd, title, rect
-        else:
-            # 单个窗口且分辨率不符合，报错退出
-            raise RuntimeError(self._format_resolution_error(w, h))
-
     def _is_resolution_valid(self, window_width: int, window_height: int) -> bool:
         """检查窗口分辨率是否符合要求"""
         expected_window_width = self.EXPECTED_WIDTH + self.BORDER_WIDTH
@@ -1521,11 +1438,6 @@ class EmulatorWindowFinder:
 
         return windows
 
-    def _is_valid_window(self, hwnd: int) -> bool:
-        """验证窗口是否有效"""
-        is_valid, _ = self._is_valid_window_with_reason(hwnd)
-        return is_valid
-
     def _is_valid_window_with_reason(self, hwnd: int) -> tuple:
         """验证窗口是否有效，返回原因"""
         if win32gui is None:
@@ -1550,33 +1462,6 @@ class EmulatorWindowFinder:
             return False, f"获取窗口大小失败: {e}"
 
         return True, "有效"
-
-    def _check_resolution(self, window_width: int, window_height: int):
-        """检查窗口分辨率"""
-        # 计算期望的窗口大小（包含边框）
-        expected_window_width = self.EXPECTED_WIDTH + self.BORDER_WIDTH
-        expected_window_height = self.EXPECTED_HEIGHT + self.TITLE_HEIGHT
-
-        # 允许一定的误差
-        tolerance = 100
-
-        width_diff = abs(window_width - expected_window_width)
-        height_diff = abs(window_height - expected_window_height)
-
-        if width_diff > tolerance or height_diff > tolerance:
-            raise RuntimeError(
-                f"模拟器窗口分辨率不符合要求！\n"
-                f"当前窗口大小: {window_width}x{window_height}\n"
-                f"期望窗口大小: {expected_window_width}x{expected_window_height}\n"
-                f"对应客户区: {self.EXPECTED_WIDTH}x{self.EXPECTED_HEIGHT}\n\n"
-                f"请按以下步骤调整:\n"
-                f"1. 打开模拟器设置\n"
-                f"2. 进入 '显示' 或 '分辨率' 设置\n"
-                f"3. 设置为 1920x1080\n"
-                f"4. 重启模拟器"
-            )
-
-        logger.info("分辨率检查通过")
 
 
 # 定义MuMu配置管理器类

@@ -452,14 +452,6 @@ class ScrcpyTouchController:
             self._warned_missing_client = True
         return client
 
-    def _get_control(self):
-        client = self._get_client()
-        control = getattr(client, "control", None) if client is not None else None
-        if control is None and not self._warned_missing_client:
-            logger.warning("scrcpy 触控控制器尚未拿到可用 control socket")
-            self._warned_missing_client = True
-        return control
-
     def _mark_touch_send_failed(self, exc: BaseException) -> None:
         # Retain outstanding contacts for one scoped cleanup attempt.
         if not self._warned_touch_send_error:
@@ -496,9 +488,15 @@ class ScrcpyTouchController:
                 return False
             held = self._touch_active
         elif touch_id == self._tap_touch_id:
-            if action == 2:
-                return False
             held = self._pending_tap is not None and self._pending_tap[2] == scope
+            if action == 2 and (
+                not held
+                or scope != "battle"
+                or getattr(self, "_aim_segment", None) != (self._pending_tap, (x, y))
+            ):
+                return False
+            if action == 0 and held:
+                return False
         else:
             return False
         if (
